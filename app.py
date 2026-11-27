@@ -121,6 +121,11 @@ if "chat_open" not in st.session_state:
     st.session_state.chat_open = False
 if "chat_pending" not in st.session_state:
     st.session_state.chat_pending = None
+if "theme" not in st.session_state:
+    st.session_state.theme = "light"
+
+theme = st.session_state.theme
+dark_mode = theme == "dark"
 
 
 # ---------------------------------------------------------------------------
@@ -352,6 +357,17 @@ chat_context.update(
 # ---------------------------------------------------------------------------
 
 st.html(f"<style>{SITE_CSS}</style>")
+if dark_mode:
+    st.html('<div class="airsense-dark" aria-hidden="true"></div>')
+
+with st.container(key="theme_toggle"):
+    if st.button(
+        "☀" if dark_mode else "☾",
+        key="theme_button",
+        help="Switch to daylight" if dark_mode else "Switch to the dark sky",
+    ):
+        st.session_state.theme = "light" if dark_mode else "dark"
+        st.rerun()
 
 # ---------------------------------------------------------------------------
 # Top bar
@@ -499,6 +515,7 @@ st.html(
 globe_path = Path(__file__).parent / "globe.html"
 if globe_path.exists():
     globe_state = {
+        "theme": theme,
         "selected": {
             "name": city,
             "country": country,
@@ -514,7 +531,9 @@ if globe_path.exists():
     }
     globe_json = json.dumps(globe_state, ensure_ascii=False).replace("</", "<\\/")
     components.html(
-        globe_path.read_text(encoding="utf-8").replace("__AIRSENSE_GLOBE_STATE__", globe_json),
+        globe_path.read_text(encoding="utf-8")
+        .replace("__AIRSENSE_THEME_CLASS__", theme)
+        .replace("__AIRSENSE_GLOBE_STATE__", globe_json),
         height=640,
         scrolling=False,
     )
@@ -985,10 +1004,12 @@ st.html(
 
 lab_path = Path(__file__).parent / "chemistry_lab.html"
 if lab_path.exists():
-    lab_state = {"readings": {key: number(readings.get(key)) for key in READING_KEYS}}
+    lab_state = {"theme": theme, "readings": {key: number(readings.get(key)) for key in READING_KEYS}}
     lab_json = json.dumps(lab_state, ensure_ascii=False).replace("</", "<\\/")
     components.html(
-        lab_path.read_text(encoding="utf-8").replace("__AIRSENSE_CHEMISTRY_STATE__", lab_json),
+        lab_path.read_text(encoding="utf-8")
+        .replace("__AIRSENSE_THEME_CLASS__", theme)
+        .replace("__AIRSENSE_CHEMISTRY_STATE__", lab_json),
         height=640,
         scrolling=False,
     )

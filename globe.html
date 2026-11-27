@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="__AIRSENSE_THEME_CLASS__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -247,7 +247,7 @@
       align-items: flex-end;
       gap: 8px;
     }
-    .legend { display: none; }
+    .legend-block { display: none; }
     .controls { gap: 5px; }
     .control-button { height: 28px; padding: 0 9px; font-size: 10px; background: rgba(255, 255, 255, .94); }
   }
@@ -263,6 +263,71 @@
     .control-button, .p-bar i { transition: none; }
     .live-dot.busy { animation: none; }
   }
+
+  /* -------------------------------------------------------------- dark sky */
+  html.dark {
+    color-scheme: dark;
+    --paper: #050b0a;
+    --wash: #08120f;
+    --ink: #e9f5ee;
+    --ink-soft: #b9ccc1;
+    --muted: #8ba598;
+    --faint: #6d8478;
+    --green: #4bd99b;
+    --green-bright: #6bf0b8;
+    --green-wash: rgba(75, 217, 155, .12);
+    --line: rgba(122, 200, 164, .18);
+    --line-soft: rgba(122, 200, 164, .10);
+    --shadow: 0 24px 70px rgba(0, 0, 0, .55);
+  }
+  html.dark body { color: var(--ink); }
+  html.dark #globe-shell {
+    border-color: rgba(122, 200, 164, .16);
+    background:
+      radial-gradient(58% 70% at 50% 42%, rgba(46, 140, 108, .16), transparent 68%),
+      radial-gradient(42% 58% at 86% 8%, rgba(86, 92, 190, .14), transparent 72%),
+      radial-gradient(46% 60% at 8% 94%, rgba(38, 112, 92, .16), transparent 72%),
+      linear-gradient(168deg, #040a09 0%, #050d0b 58%, #071410 100%);
+    box-shadow: 0 26px 80px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(140, 220, 180, .07);
+  }
+  html.dark #globe-shell::before {
+    background-image: radial-gradient(rgba(150, 220, 190, .16) 1px, transparent 1px);
+    opacity: .3;
+  }
+  html.dark .reading-card {
+    background: rgba(7, 14, 12, .9);
+    border-color: var(--line);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, .5), inset 0 1px rgba(150, 220, 190, .08);
+  }
+  html.dark .pollutant { background: rgba(255, 255, 255, .035); border-color: var(--line-soft); }
+  html.dark .p-bar { background: rgba(255, 255, 255, .09); }
+  html.dark .place-picker {
+    color: var(--ink);
+    border-color: var(--line);
+    background-color: rgba(7, 14, 12, .92);
+  }
+  html.dark .place-picker option { color: var(--ink); background: #08110f; }
+  html.dark .control-button {
+    color: var(--ink-soft);
+    border-color: var(--line);
+    background: rgba(7, 14, 12, .84);
+  }
+  html.dark .control-button.active,
+  html.dark .control-button:hover,
+  html.dark .control-button:focus-visible {
+    color: #04120c;
+    border-color: var(--green);
+    background: var(--green);
+  }
+  html.dark .tooltip {
+    color: var(--ink);
+    border-color: var(--line);
+    background: rgba(7, 14, 12, .96);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
+  }
+  html.dark .legend-swatch { box-shadow: 0 3px 16px rgba(80, 220, 170, .26); }
+  html.dark .sheet-grip { background: rgba(255, 255, 255, .18); }
+  html.dark .live-dot { box-shadow: 0 0 0 4px rgba(107, 240, 184, .16); }
 </style>
 </head>
 <body>
@@ -302,6 +367,8 @@
   "use strict";
 
   const STATE = __AIRSENSE_GLOBE_STATE__;
+  const DARK = document.documentElement.classList.contains("dark") || !!(STATE && STATE.theme === "dark");
+  if (DARK) document.documentElement.classList.add("dark");
   const API_URL = "https://air-quality-api.open-meteo.com/v1/air-quality";
   const REVERSE_URL = "https://api.bigdatacloud.net/data/reverse-geocode-client";
   const TEXTURE_URL = "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg";
@@ -544,12 +611,132 @@
       textureHeight = height;
       textureReady = true;
       sphereDirty = true;
+      buildNightLights();
     } catch (_) {
       textureReady = false;
     }
   });
   texture.addEventListener("error", () => { textureReady = false; });
   texture.src = TEXTURE_URL;
+
+  /* --------------------------------------------------------- night lights */
+  const NIGHT_W = 1024;
+  const NIGHT_H = 512;
+  const nightCanvas = document.createElement("canvas");
+  const nightCtx = nightCanvas.getContext("2d", { willReadFrequently: true });
+  let nightPixels = null;
+  let nightReady = false;
+
+  function isLandAt(lon, lat) {
+    if (!textureReady) return true;
+    const u = mod(lon + 180, 360) / 360;
+    const v = clamp((90 - lat) / 180, 0, .99999);
+    const texel = sampleTexture(u, v);
+    return !(texel[2] > texel[0] * 1.06 && texel[2] > texel[1] * 1.02);
+  }
+
+  function nightPoint(lon, lat) {
+    return {
+      x: (lon + 180) / 360 * NIGHT_W,
+      y: (90 - lat) / 180 * NIGHT_H,
+    };
+  }
+
+  function drawNightGlow(x, y, glowRadius, alpha, warm = "255, 214, 158") {
+    const glow = nightCtx.createRadialGradient(x, y, 0, x, y, glowRadius);
+    glow.addColorStop(0, `rgba(${warm}, ${alpha})`);
+    glow.addColorStop(.22, `rgba(${warm}, ${alpha * .7})`);
+    glow.addColorStop(.56, `rgba(${warm}, ${alpha * .2})`);
+    glow.addColorStop(1, `rgba(${warm}, 0)`);
+    nightCtx.fillStyle = glow;
+    nightCtx.beginPath();
+    nightCtx.arc(x, y, glowRadius, 0, TAU);
+    nightCtx.fill();
+  }
+
+  function hashString(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i += 1) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0) / 4294967296;
+  }
+
+  function buildNightLights() {
+    if (!textureReady) return;
+    nightCanvas.width = NIGHT_W;
+    nightCanvas.height = NIGHT_H;
+    nightCtx.clearRect(0, 0, NIGHT_W, NIGHT_H);
+    nightCtx.globalCompositeOperation = "lighter";
+
+    // The cities the globe already knows become warm population cores.
+    for (const place of places) {
+      if (!isLandAt(place.longitude, place.latitude)) continue;
+      const seed = hashString(`${place.name}|${place.country}`);
+      const point = nightPoint(place.longitude, place.latitude);
+      const core = .55 + seed * .45;
+      drawNightGlow(point.x, point.y, 3 + seed * 5, .85 * core);
+      drawNightGlow(point.x, point.y, 10 + seed * 15, .18 * core);
+      drawNightGlow(point.x, point.y, 24 + seed * 24, .07 * core);
+    }
+
+    // Deterministic small towns scattered across land, with cool white flecks.
+    let seed = 1337;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 1800; i += 1) {
+      const lat = 72 - rand() * 144;
+      const lon = rand() * 360 - 180;
+      if (!isLandAt(lon, lat)) continue;
+      const point = nightPoint(lon, lat);
+      const edge = Math.max(0, 1 - Math.abs(lat) / 78);
+      const cool = rand() > .84;
+      drawNightGlow(point.x, point.y, 1 + rand() * 2.2, (.14 + rand() * .26) * edge, cool ? "205, 226, 255" : "255, 214, 158");
+    }
+
+    // Mask every light to land and add a faint inhabited-latitude belt.
+    const image = nightCtx.getImageData(0, 0, NIGHT_W, NIGHT_H);
+    const data = image.data;
+    for (let y = 0; y < NIGHT_H; y += 1) {
+      const lat = 90 - (y + .5) * 180 / NIGHT_H;
+      for (let x = 0; x < NIGHT_W; x += 1) {
+        const index = (y * NIGHT_W + x) * 4;
+        const lon = -180 + (x + .5) * 360 / NIGHT_W;
+        if (!isLandAt(lon, lat)) { data[index + 3] = 0; continue; }
+        const belt = Math.exp(-Math.pow((lat - 27) / 26, 2)) * .07 + Math.exp(-Math.pow((lat + 8) / 20, 2)) * .035;
+        const grain = .68 + .32 * (0.5 + 0.5 * Math.sin(lon * .09 + lat * .13) * Math.cos(lon * .05 - lat * .11));
+        const fleck = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+        const sparkle = fleck - Math.floor(fleck) > .988 ? 68 : 0;
+        data[index + 3] = clamp(data[index + 3] * grain + belt * 255 + sparkle, 0, 255);
+      }
+    }
+    nightCtx.putImageData(image, 0, 0);
+    nightCtx.globalCompositeOperation = "source-over";
+    nightPixels = data;
+    nightReady = true;
+    sphereDirty = true;
+  }
+
+  function sampleNight(u, v) {
+    if (!nightReady || !nightPixels) return 0;
+    const fx = mod(u, 1) * NIGHT_W - .5;
+    const fy = clamp(v, 0, .99999) * NIGHT_H - .5;
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    const x1 = (x0 + 1 + NIGHT_W) % NIGHT_W;
+    const y1 = clamp(y0 + 1, 0, NIGHT_H - 1);
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const xa = (x0 + NIGHT_W) % NIGHT_W;
+    const row0 = y0 * NIGHT_W;
+    const row1 = y1 * NIGHT_W;
+    const a = nightPixels[(row0 + xa) * 4 + 3] * (1 - tx) + nightPixels[(row0 + x1) * 4 + 3] * tx;
+    const b = nightPixels[(row1 + xa) * 4 + 3] * (1 - tx) + nightPixels[(row1 + x1) * 4 + 3] * tx;
+    return (a * (1 - ty) + b * ty) / 255;
+  }
 
   let width = 1, height = 1, dpr = 1;
   let centerX = 0, centerY = 0, radius = 1;
@@ -566,6 +753,10 @@
   let lastSphereRender = 0;
   let sphereDirty = true;
   let heatOn = true;
+  let parallaxX = 0;
+  let parallaxY = 0;
+  let parallaxTargetX = 0;
+  let parallaxTargetY = 0;
 
   const sphereCanvas = document.createElement("canvas");
   const sphereCtx = sphereCanvas.getContext("2d");
@@ -628,21 +819,22 @@
         const lat = Math.asin(clamp(latComponent, -1, 1));
         const lon = Math.atan2(b, lonComponent) - rotation;
 
-        let r, g, bl;
+        const u = (lon + Math.PI) / TAU;
+        const v = (Math.PI / 2 - lat) / Math.PI;
+
+        let texR, texG, texB;
         if (textureReady) {
-          const u = (lon + Math.PI) / TAU;
-          const v = (Math.PI / 2 - lat) / Math.PI;
           const texel = sampleTexture(u, v);
-          r = texel[0]; g = texel[1]; bl = texel[2];
+          texR = texel[0]; texG = texel[1]; texB = texel[2];
         } else {
           const band = 0.55 + 0.45 * Math.cos(lat * 2.4);
-          r = 24 + band * 16;
-          g = 92 + band * 42;
-          bl = 108 + band * 46;
-          if (Math.abs(lat) < rad(24) && Math.sin(lon * 3.1 + lat * 5.2) > 0.25) { r = 96; g = 132; bl = 86; }
+          texR = 24 + band * 16;
+          texG = 92 + band * 42;
+          texB = 108 + band * 46;
+          if (Math.abs(lat) < rad(24) && Math.sin(lon * 3.1 + lat * 5.2) > 0.25) { texR = 96; texG = 132; texB = 86; }
         }
 
-        const oceanSurface = bl > r * 1.06 && bl > g * 1.02;
+        const oceanSurface = texB > texR * 1.06 && texB > texG * 1.02;
         let heat = null;
         let heatStrength = 0;
         if (heatOn) {
@@ -653,32 +845,84 @@
           const mapped = Math.min(value, 220);
           heat = heatRGB(mapped);
           heatStrength = clamp((mapped - 26) / 174, 0, 1);
-          const alpha = (0.03 + 0.4 * Math.pow(heatStrength, 1.55)) * (oceanSurface ? 0.6 : 1);
-          const luminance = clamp((r * 0.3 + g * 0.59 + bl * 0.11) / 255, 0, 1);
-          const tint = 1.02 + 0.3 * luminance;
-          r = r * (1 - alpha) + heat[0] * tint * alpha;
-          g = g * (1 - alpha) + heat[1] * tint * alpha;
-          bl = bl * (1 - alpha) + heat[2] * tint * alpha;
         }
 
-        const lambert = Math.max(0, nx * LIGHT.x + ny * LIGHT.y + nz * LIGHT.z);
-        const ambient = 0.32 + 0.68 * Math.pow(lambert, 0.84);
-        const limb = 0.58 + 0.42 * Math.pow(nz, 0.6);
-        const shade = ambient * limb;
-        r *= shade; g *= shade; bl *= shade;
+        let r, g, bl;
+        if (DARK) {
+          const luminance = clamp((texR * 0.3 + texG * 0.59 + texB * 0.11) / 255, 0, 1);
+          if (oceanSurface) {
+            const depth = 3 + luminance * 10;
+            r = depth * 0.42; g = depth * 0.72; bl = depth * 1.12;
+          } else {
+            const ground = 8 + luminance * 22;
+            r = ground * 0.62; g = ground * 0.94; bl = ground * 0.84;
+          }
 
-        if (oceanSurface) {
-          const glint = Math.pow(Math.max(0, nx * HALF.x + ny * HALF.y + nz * HALF.z), 46);
-          r += glint * 72; g += glint * 86; bl += glint * 94;
-        }
-        const haze = Math.pow(1 - nz, 3.1) * 58;
-        r += haze * 0.50; g += haze * 0.76; bl += haze * 0.68;
+          if (heat) {
+            const alpha = (0.05 + 0.5 * Math.pow(heatStrength, 1.5)) * (oceanSurface ? 0.55 : 1);
+            const tint = 1.05 + 0.25 * heatStrength;
+            r = r * (1 - alpha) + heat[0] * tint * alpha;
+            g = g * (1 - alpha) + heat[1] * tint * alpha;
+            bl = bl * (1 - alpha) + heat[2] * tint * alpha;
+          }
 
-        if (heat && heatStrength > 0.24) {
-          const glow = (heatStrength - 0.24) * 0.18;
-          r += heat[0] * glow;
-          g += heat[1] * glow;
-          bl += heat[2] * glow;
+          const lights = sampleNight(u, v);
+          if (lights > .003) {
+            const warm = Math.pow(lights, .82);
+            r += warm * 255;
+            g += warm * 198;
+            bl += warm * 120;
+            const halo = Math.pow(lights, 2.4);
+            r += halo * 22;
+            g += halo * 46;
+            bl += halo * 58;
+          }
+
+          const form = 0.68 + 0.32 * Math.max(0, nx * LIGHT.x + ny * LIGHT.y + nz * LIGHT.z);
+          const limb = 0.5 + 0.5 * Math.pow(nz, 0.5);
+          const shade = form * limb;
+          r *= shade; g *= shade; bl *= shade;
+
+          const rim = Math.pow(1 - nz, 2.6);
+          r += rim * 18; g += rim * 54; bl += rim * 66;
+
+          if (heat && heatStrength > .24) {
+            const glow = (heatStrength - .24) * .24;
+            r += heat[0] * glow;
+            g += heat[1] * glow;
+            bl += heat[2] * glow;
+          }
+        } else {
+          r = texR; g = texG; bl = texB;
+
+          if (heat) {
+            const alpha = (0.03 + 0.4 * Math.pow(heatStrength, 1.55)) * (oceanSurface ? 0.6 : 1);
+            const luminance = clamp((r * 0.3 + g * 0.59 + bl * 0.11) / 255, 0, 1);
+            const tint = 1.02 + 0.3 * luminance;
+            r = r * (1 - alpha) + heat[0] * tint * alpha;
+            g = g * (1 - alpha) + heat[1] * tint * alpha;
+            bl = bl * (1 - alpha) + heat[2] * tint * alpha;
+          }
+
+          const lambert = Math.max(0, nx * LIGHT.x + ny * LIGHT.y + nz * LIGHT.z);
+          const ambient = 0.32 + 0.68 * Math.pow(lambert, 0.84);
+          const limb = 0.58 + 0.42 * Math.pow(nz, 0.6);
+          const shade = ambient * limb;
+          r *= shade; g *= shade; bl *= shade;
+
+          if (oceanSurface) {
+            const glint = Math.pow(Math.max(0, nx * HALF.x + ny * HALF.y + nz * HALF.z), 46);
+            r += glint * 72; g += glint * 86; bl += glint * 94;
+          }
+          const haze = Math.pow(1 - nz, 3.1) * 58;
+          r += haze * 0.50; g += haze * 0.76; bl += haze * 0.68;
+
+          if (heat && heatStrength > 0.24) {
+            const glow = (heatStrength - 0.24) * 0.18;
+            r += heat[0] * glow;
+            g += heat[1] * glow;
+            bl += heat[2] * glow;
+          }
         }
 
         data[index] = clamp(r, 0, 255);
@@ -745,17 +989,51 @@
   }
 
   /* -------------------------------------------------------------- drawing */
-  function drawBackdrop(time) {
-    ctx.clearRect(0, 0, width, height);
-    const wash = ctx.createRadialGradient(centerX, centerY, radius * .2, centerX, centerY, radius * 1.9);
-    wash.addColorStop(0, "rgba(255,255,255,0)");
-    wash.addColorStop(.7, "rgba(210, 238, 221, .16)");
-    wash.addColorStop(1, "rgba(190, 228, 205, 0)");
-    ctx.fillStyle = wash;
-    ctx.fillRect(0, 0, width, height);
 
+  function seeded(seed) {
+    return () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+  }
+  const skyRand = seeded(20261125);
+  const stars = Array.from({ length: 640 }, () => {
+    const warm = skyRand();
+    return {
+      angle: skyRand() * TAU,
+      dist: .16 + Math.pow(skyRand(), .72) * 1.12,
+      depth: .35 + skyRand() * .65,
+      size: .45 + Math.pow(skyRand(), 2) * 1.75,
+      alpha: .3 + skyRand() * .58,
+      phase: skyRand() * TAU,
+      speed: .35 + skyRand() * 1.1,
+      tint: warm > .93 ? "rgba(255, 214, 170, 1)" : warm < .08 ? "rgba(190, 214, 255, 1)" : "rgba(235, 250, 244, 1)",
+    };
+  });
+  const galaxyStars = Array.from({ length: 420 }, () => {
+    const t = skyRand();
+    const arm = skyRand() > .5 ? 0 : Math.PI;
+    const a = t * TAU * .82 + arm;
+    const r = .18 + t * 1.05;
+    return {
+      x: Math.cos(a) * r,
+      y: Math.sin(a) * r * .24 + (skyRand() + skyRand() + skyRand() - 1.5) * .075,
+      size: .3 + Math.pow(skyRand(), 2) * 1.5,
+      alpha: .2 + skyRand() * .55,
+      phase: skyRand() * TAU,
+    };
+  });
+  const planets = [
+    { orbit: 1.38, tilt: -.17, speed: .24, phase: .7, size: 2.1, tint: "rgba(120, 230, 180, .85)" },
+    { orbit: 1.54, tilt: -.12, speed: -.17, phase: 2.2, size: 1.6, tint: "rgba(160, 190, 255, .72)" },
+    { orbit: 1.70, tilt: -.07, speed: .12, phase: 4.4, size: 2.5, tint: "rgba(230, 200, 140, .62)" },
+  ];
+  const shooting = [];
+  let nextShootAt = 6000;
+
+  function drawOrbits(time, dark) {
     ctx.save();
-    ctx.strokeStyle = "rgba(31, 122, 79, .09)";
+    ctx.strokeStyle = dark ? "rgba(110, 200, 168, .14)" : "rgba(31, 122, 79, .09)";
     ctx.lineWidth = 1;
     for (let i = 1; i <= 3; i += 1) {
       const orbit = radius * (1.22 + i * .16);
@@ -763,7 +1041,154 @@
       ctx.ellipse(centerX, centerY + radius * .04, orbit, orbit * .34, -.22 + i * .05, 0, TAU);
       ctx.stroke();
     }
+    if (dark) {
+      for (const planet of planets) {
+        const orbit = radius * planet.orbit;
+        const angle = planet.phase + rotation * planet.speed * 2.2 + time * .00003 * planet.speed;
+        const px = centerX + Math.cos(angle) * orbit;
+        const py = centerY + radius * .04 + Math.sin(angle) * orbit * .34;
+        ctx.save();
+        ctx.shadowColor = planet.tint;
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = planet.tint;
+        ctx.beginPath();
+        ctx.arc(px, py, planet.size, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
     ctx.restore();
+  }
+
+  function drawGalaxy(time) {
+    const maxDim = Math.max(width, height);
+    const angle = -.58 + rotation * .34 + parallaxX * .0012;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const radiusNebula = maxDim * 1.16;
+
+    ctx.save();
+    ctx.translate(centerX, centerY);
+    ctx.rotate(angle);
+    ctx.scale(1, .36);
+    const nebula = ctx.createRadialGradient(0, 0, radiusNebula * .04, 0, 0, radiusNebula);
+    nebula.addColorStop(0, "rgba(96, 232, 176, .18)");
+    nebula.addColorStop(.3, "rgba(96, 150, 226, .14)");
+    nebula.addColorStop(.62, "rgba(128, 96, 210, .11)");
+    nebula.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = nebula;
+    ctx.beginPath();
+    ctx.arc(0, 0, radiusNebula, 0, TAU);
+    ctx.fill();
+
+    const core = ctx.createLinearGradient(-radiusNebula, 0, radiusNebula, 0);
+    core.addColorStop(0, "rgba(0, 0, 0, 0)");
+    core.addColorStop(.42, "rgba(120, 200, 230, .05)");
+    core.addColorStop(.5, "rgba(200, 255, 240, .13)");
+    core.addColorStop(.58, "rgba(120, 200, 230, .05)");
+    core.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = core;
+    ctx.fillRect(-radiusNebula, -radiusNebula * .14, radiusNebula * 2, radiusNebula * .28);
+    ctx.strokeStyle = "rgba(3, 8, 9, .2)";
+    ctx.lineWidth = radiusNebula * .018;
+    for (let i = 0; i < 3; i += 1) {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, radiusNebula * (.34 + i * .13), radiusNebula * .3, 0, .35, 2.7);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    const scale = maxDim * .86;
+    for (const star of galaxyStars) {
+      const lx = star.x * scale;
+      const ly = star.y * scale;
+      const px = centerX + lx * cosA - ly * sinA;
+      const py = centerY + lx * sinA + ly * cosA;
+      const twinkle = .6 + .4 * Math.sin(time * .0009 + star.phase);
+      ctx.globalAlpha = clamp(star.alpha * twinkle, 0, 1);
+      ctx.fillStyle = "rgba(210, 245, 235, 1)";
+      ctx.beginPath();
+      ctx.arc(px, py, star.size, 0, TAU);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawStars(time) {
+    const scale = Math.max(width, height) * .78;
+    for (const star of stars) {
+      const depth = star.depth;
+      const angle = star.angle + rotation * .3 * depth + parallaxX * .0008;
+      const px = centerX + Math.cos(angle) * star.dist * scale + parallaxX * 16 * depth;
+      const py = centerY + Math.sin(angle) * star.dist * scale * .94 + parallaxY * 12 * depth;
+      if (px < -10 || px > width + 10 || py < -10 || py > height + 10) continue;
+      const twinkle = .55 + .45 * Math.sin(time * .0012 * star.speed + star.phase);
+      ctx.globalAlpha = clamp(star.alpha * twinkle, 0, 1);
+      ctx.fillStyle = star.tint;
+      ctx.beginPath();
+      ctx.arc(px, py, star.size, 0, TAU);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawShootingStars(time, elapsed) {
+    if (reducedMotion) return;
+    if (time > nextShootAt) {
+      nextShootAt = time + 7000 + Math.random() * 9000;
+      shooting.push({
+        x: width * (.12 + Math.random() * .72),
+        y: height * (.04 + Math.random() * .36),
+        vx: -(190 + Math.random() * 240),
+        vy: 95 + Math.random() * 130,
+        life: 1,
+      });
+    }
+    for (let i = shooting.length - 1; i >= 0; i -= 1) {
+      const star = shooting[i];
+      star.x += star.vx * elapsed / 1000;
+      star.y += star.vy * elapsed / 1000;
+      star.life -= elapsed / 1100;
+      if (star.life <= 0) { shooting.splice(i, 1); continue; }
+      const tailX = star.x - star.vx * .2;
+      const tailY = star.y - star.vy * .2;
+      const tail = ctx.createLinearGradient(star.x, star.y, tailX, tailY);
+      tail.addColorStop(0, `rgba(225, 255, 242, ${.7 * star.life})`);
+      tail.addColorStop(1, "rgba(120, 220, 190, 0)");
+      ctx.strokeStyle = tail;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(star.x, star.y);
+      ctx.lineTo(tailX, tailY);
+      ctx.stroke();
+    }
+  }
+
+  function drawBackdrop(time, elapsed) {
+    ctx.clearRect(0, 0, width, height);
+
+    if (DARK) {
+      drawGalaxy(time);
+      const wash = ctx.createRadialGradient(centerX, centerY, radius * .25, centerX, centerY, radius * 2);
+      wash.addColorStop(0, "rgba(34, 132, 100, .13)");
+      wash.addColorStop(.55, "rgba(24, 78, 66, .07)");
+      wash.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = wash;
+      ctx.fillRect(0, 0, width, height);
+      drawStars(time);
+      drawOrbits(time, true);
+      drawShootingStars(time, elapsed);
+      return;
+    }
+
+    const lightWash = ctx.createRadialGradient(centerX, centerY, radius * .2, centerX, centerY, radius * 1.9);
+    lightWash.addColorStop(0, "rgba(255,255,255,0)");
+    lightWash.addColorStop(.7, "rgba(210, 238, 221, .16)");
+    lightWash.addColorStop(1, "rgba(190, 228, 205, 0)");
+    ctx.fillStyle = lightWash;
+    ctx.fillRect(0, 0, width, height);
+
+    drawOrbits(time, false);
 
     const sheen = ctx.createRadialGradient(centerX - radius * .3, centerY - radius * .36, radius * .1, centerX, centerY, radius * 1.18);
     sheen.addColorStop(0, "rgba(78, 168, 118, .14)");
@@ -776,6 +1201,32 @@
   }
 
   function drawAtmosphere(time) {
+    if (DARK) {
+      const glow = ctx.createRadialGradient(centerX, centerY, radius * .9, centerX, centerY, radius * 1.2);
+      glow.addColorStop(0, "rgba(70, 220, 170, 0)");
+      glow.addColorStop(.4, "rgba(70, 220, 170, .1)");
+      glow.addColorStop(.7, "rgba(92, 190, 196, .16)");
+      glow.addColorStop(.88, "rgba(120, 150, 235, .1)");
+      glow.addColorStop(1, "rgba(140, 120, 235, 0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, radius * 1.22, 0, TAU);
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(180, 255, 228, .42)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, radius + .5, 0, TAU);
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(90, 220, 170, .2)";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, radius + 2, 0, TAU);
+      ctx.stroke();
+      return;
+    }
+
     const glow = ctx.createRadialGradient(centerX, centerY, radius * .94, centerX, centerY, radius * 1.14);
     glow.addColorStop(0, "rgba(112, 190, 148, 0)");
     glow.addColorStop(.45, "rgba(112, 190, 148, .14)");
@@ -829,7 +1280,7 @@
       const size = isActive ? 4.6 : isHovered ? 4.1 : 2.8;
       ctx.beginPath();
       ctx.arc(point.x, point.y, size + 2.2, 0, TAU);
-      ctx.fillStyle = "rgba(255, 255, 255, .88)";
+      ctx.fillStyle = DARK ? "rgba(5, 12, 10, .82)" : "rgba(255, 255, 255, .88)";
       ctx.fill();
       ctx.beginPath();
       ctx.arc(point.x, point.y, size, 0, TAU);
@@ -845,7 +1296,7 @@
         ctx.globalAlpha = 1;
         ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
         ctx.textAlign = point.x > centerX + radius * .5 ? "right" : "left";
-        ctx.fillStyle = "rgba(16, 36, 26, .94)";
+        ctx.fillStyle = DARK ? "rgba(228, 245, 236, .95)" : "rgba(16, 36, 26, .94)";
         ctx.fillText(place.name, point.x + (ctx.textAlign === "left" ? 10 : -10), point.y - 10);
       }
     }
@@ -857,7 +1308,7 @@
         ctx.arc(point.x, point.y, 4.4, 0, TAU);
         ctx.fillStyle = style.color;
         ctx.fill();
-        ctx.strokeStyle = "#ffffff";
+        ctx.strokeStyle = DARK ? "#050b0a" : "#ffffff";
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.arc(point.x, point.y, 7.6, 0, TAU);
@@ -866,8 +1317,8 @@
     }
   }
 
-  function draw(time) {
-    drawBackdrop(time);
+  function draw(time, elapsed) {
+    drawBackdrop(time, elapsed);
     drawGlobe(time);
   }
 
@@ -875,7 +1326,9 @@
     const elapsed = Math.min(50, time - lastTime);
     lastTime = time;
     if (autoRotate && !pointer) { rotation += elapsed * .000055; sphereDirty = true; }
-    draw(time);
+    parallaxX += (parallaxTargetX - parallaxX) * .055;
+    parallaxY += (parallaxTargetY - parallaxY) * .055;
+    draw(time, elapsed);
     frame = requestAnimationFrame(loop);
   }
 
@@ -935,6 +1388,9 @@
   }
 
   function pointerMove(event) {
+    const bounds = canvas.getBoundingClientRect();
+    parallaxTargetX = clamp(((event.clientX - bounds.left) / Math.max(1, width) - .5) * 2, -1, 1) * -1;
+    parallaxTargetY = clamp(((event.clientY - bounds.top) / Math.max(1, height) - .5) * 2, -1, 1) * -1;
     if (pointer && event.pointerId === pointer.id) {
       const dx = event.clientX - pointer.x;
       const dy = event.clientY - pointer.y;
@@ -968,7 +1424,11 @@
   canvas.addEventListener("pointermove", pointerMove);
   canvas.addEventListener("pointerup", pointerUp);
   canvas.addEventListener("pointercancel", pointerUp);
-  canvas.addEventListener("pointerleave", () => { if (!pointer) { hovered = null; tooltip.style.display = "none"; } });
+  canvas.addEventListener("pointerleave", () => {
+    parallaxTargetX = 0;
+    parallaxTargetY = 0;
+    if (!pointer) { hovered = null; tooltip.style.display = "none"; }
+  });
   canvas.addEventListener("wheel", event => {
     event.preventDefault();
     zoom = clamp(zoom + (event.deltaY < 0 ? .06 : -.06), .8, 1.25);

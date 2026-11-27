@@ -107,8 +107,8 @@ def aqi_chart(
     )
     parts.append(
         f'<defs><linearGradient id="{chart_id}-fill" x1="0" y1="0" x2="0" y2="1">'
-        f'<stop offset="0%" stop-color="#1f7a4f" stop-opacity=".22"/>'
-        f'<stop offset="100%" stop-color="#1f7a4f" stop-opacity="0"/>'
+        f'<stop offset="0%" stop-color="var(--chart-line, #1f7a4f)" stop-opacity=".22"/>'
+        f'<stop offset="100%" stop-color="var(--chart-line, #1f7a4f)" stop-opacity="0"/>'
         "</linearGradient></defs>"
     )
 
@@ -132,11 +132,11 @@ def aqi_chart(
         y = _y(tick, y_max, top, bottom)
         parts.append(
             f'<line x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}" '
-            'stroke="#e2ede7" stroke-width="1" stroke-dasharray="2 5"/>'
+            'stroke="var(--chart-grid, #e2ede7)" stroke-width="1" stroke-dasharray="2 5"/>'
         )
         parts.append(
             f'<text x="{left - 12}" y="{y + 4:.1f}" text-anchor="end" '
-            'font-size="11" fill="#8b9c92" font-family="Instrument Sans, sans-serif">'
+            'font-size="11" fill="var(--chart-text, #8b9c92)" font-family="Instrument Sans, sans-serif">'
             f"{tick}</text>"
         )
 
@@ -156,7 +156,7 @@ def aqi_chart(
             x1, x2 = xpos(idx[0]), xpos(idx[-1])
             parts.append(
                 f'<rect x="{x1:.1f}" y="{top}" width="{max(6.0, x2 - x1):.1f}" '
-                f'height="{plot_h:.1f}" fill="#1f7a4f" opacity=".12"/>'
+                f'height="{plot_h:.1f}" fill="var(--chart-line, #1f7a4f)" opacity=".12"/>'
             )
 
     # Daily ranges behind the mean line.
@@ -170,7 +170,7 @@ def aqi_chart(
             parts.append(
                 f'<line x1="{x:.1f}" y1="{_y(low, y_max, top, bottom):.1f}" '
                 f'x2="{x:.1f}" y2="{_y(high, y_max, top, bottom):.1f}" '
-                'stroke="#9fc4b1" stroke-width="3" stroke-linecap="round" opacity=".75"/>'
+                'stroke="var(--chart-range, #9fc4b1)" stroke-width="3" stroke-linecap="round" opacity=".75"/>'
             )
 
     line_points = " ".join(f"{xpos(i):.1f},{_y(value, y_max, top, bottom):.1f}" for i, value in enumerate(numbers))
@@ -181,7 +181,7 @@ def aqi_chart(
     )
     parts.append(f'<polygon points="{area_points}" fill="url(#{chart_id}-fill)"/>')
     parts.append(
-        f'<polyline points="{line_points}" fill="none" stroke="#1f7a4f" '
+        f'<polyline points="{line_points}" fill="none" stroke="var(--chart-line, #1f7a4f)" '
         'stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>'
     )
 
@@ -190,18 +190,18 @@ def aqi_chart(
         x = xpos(now_index)
         parts.append(
             f'<line x1="{x:.1f}" y1="{top - 4}" x2="{x:.1f}" y2="{bottom}" '
-            'stroke="#33473c" stroke-width="1" stroke-dasharray="3 4" opacity=".45"/>'
+            'stroke="var(--chart-now, #33473c)" stroke-width="1" stroke-dasharray="3 4" opacity=".45"/>'
         )
         parts.append(
-            f'<text x="{x + 6:.1f}" y="{top + 6}" font-size="10" fill="#64796c" '
+            f'<text x="{x + 6:.1f}" y="{top + 6}" font-size="10" fill="var(--chart-text-strong, #64796c)" '
             'font-family="Instrument Sans, sans-serif" letter-spacing=".08em">NOW</text>'
         )
 
     # Endpoint and peak markers.
     last_y = _y(numbers[-1], y_max, top, bottom)
-    parts.append(f'<circle cx="{xpos(count - 1):.1f}" cy="{last_y:.1f}" r="4" fill="#1f7a4f"/>')
+    parts.append(f'<circle cx="{xpos(count - 1):.1f}" cy="{last_y:.1f}" r="4" fill="var(--chart-line, #1f7a4f)"/>')
     parts.append(
-        f'<circle cx="{xpos(count - 1):.1f}" cy="{last_y:.1f}" r="8" fill="#1f7a4f" opacity=".14"/>'
+        f'<circle cx="{xpos(count - 1):.1f}" cy="{last_y:.1f}" r="8" fill="var(--chart-line, #1f7a4f)" opacity=".14"/>'
     )
 
     peak_index = max(range(count), key=lambda i: numbers[i])
@@ -214,7 +214,7 @@ def aqi_chart(
         offset = -12 if anchor == "end" else 12
         parts.append(
             f'<text x="{px + offset:.1f}" y="{max(top + 10, py - 12):.1f}" text-anchor="{anchor}" '
-            'font-size="10.5" fill="#64796c" font-family="Instrument Sans, sans-serif">'
+            'font-size="10.5" fill="var(--chart-text-strong, #64796c)" font-family="Instrument Sans, sans-serif">'
             f"peak {peak_value:.0f}</text>"
         )
 
@@ -223,7 +223,7 @@ def aqi_chart(
         alternate = " x-alt" if order % 2 else ""
         parts.append(
             f'<text class="x-tick{alternate}" x="{xpos(index):.1f}" y="{height - 12}" text-anchor="middle" '
-            'font-size="10.5" fill="#8b9c92" font-family="Instrument Sans, sans-serif">'
+            'font-size="10.5" fill="var(--chart-text, #8b9c92)" font-family="Instrument Sans, sans-serif">'
             f"{_fmt_time(stamps[index], span_hours)}</text>"
         )
 
