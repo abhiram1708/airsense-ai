@@ -231,6 +231,128 @@ def aqi_chart(
     return "".join(parts)
 
 
+def comparison_chart(
+    times,
+    city_values,
+    rural_values,
+    *,
+    height: int = 250,
+    now_index: int | None = None,
+    chart_id: str = "compare",
+    aria: str = "City and rural AQI over time",
+) -> str:
+    """Two-line AQI chart for the city-versus-rural comparison."""
+    stamps = list(pd.to_datetime(pd.Series(list(times)), errors="coerce"))
+    city = [_num(value) for value in city_values]
+    rural = [_num(value) for value in rural_values]
+    points = [
+        (stamp, city_value, rural_value)
+        for stamp, city_value, rural_value in zip(stamps, city, rural)
+        if not pd.isna(stamp) and city_value is not None and rural_value is not None
+    ]
+    if not points:
+        return '<div class="chart-empty">No paired series available for this window.</div>'
+
+    stamps = [point[0] for point in points]
+    city = [point[1] for point in points]
+    rural = [point[2] for point in points]
+    count = len(points)
+    span_hours = max(1.0, (stamps[-1] - stamps[0]).total_seconds() / 3600.0)
+
+    peak = max(city + rural)
+    y_max = max(100.0, math.ceil(peak * 1.14 / 50.0) * 50.0)
+    y_max = float(max(50.0, y_max))
+
+    width, top, bottom = 1000.0, 20.0, height - 34.0
+    left, right = 40.0, 964.0
+    plot_h = bottom - top
+
+    parts: list[str] = []
+    parts.append(
+        f'<svg viewBox="0 0 {int(width)} {height}" preserveAspectRatio="none" '
+        f'role="img" aria-label="{aria}">'
+    )
+    parts.append(
+        f'<defs><linearGradient id="{chart_id}-fill" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0%" stop-color="var(--chart-line, #1f7a4f)" stop-opacity=".18"/>'
+        '<stop offset="100%" stop-color="var(--chart-line, #1f7a4f)" stop-opacity="0"/>'
+        "</linearGradient></defs>"
+    )
+
+    for band in AQI_BANDS:
+        low, high = float(band["low"]), float(band["high"])
+        if low >= y_max:
+            break
+        top_y = _y(min(high, y_max), y_max, top, bottom)
+        bottom_y = _y(low, y_max, top, bottom)
+        parts.append(
+            f'<rect x="{left}" y="{top_y:.1f}" width="{right - left:.1f}" '
+            f'height="{max(0.0, bottom_y - top_y):.1f}" fill="{band["color"]}" opacity=".055"/>'
+        )
+
+    for tick in [0, 50, 100, 150, 200, 300]:
+        if tick > y_max:
+            continue
+        y = _y(tick, y_max, top, bottom)
+        parts.append(
+            f'<line x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}" '
+            'stroke="var(--chart-grid, #e2ede7)" stroke-width="1" stroke-dasharray="2 5"/>'
+        )
+        parts.append(
+            f'<text x="{left - 12}" y="{y + 4:.1f}" text-anchor="end" '
+            'font-size="11" fill="var(--chart-text, #8b9c92)" font-family="Instrument Sans, sans-serif">'
+            f"{tick}</text>"
+        )
+
+    def xpos(index: int) -> float:
+        return _x(index, count, left, right)
+
+    city_line = " ".join(f"{xpos(i):.1f},{_y(value, y_max, top, bottom):.1f}" for i, value in enumerate(city))
+    rural_line = " ".join(f"{xpos(i):.1f},{_y(value, y_max, top, bottom):.1f}" for i, value in enumerate(rural))
+    area = f"{xpos(0):.1f},{bottom:.1f} " + city_line + f" {xpos(count - 1):.1f},{bottom:.1f}"
+    parts.append(f'<polygon points="{area}" fill="url(#{chart_id}-fill)"/>')
+
+    if now_index is not None and 0 <= now_index < count:
+        x = xpos(now_index)
+        parts.append(
+            f'<line x1="{x:.1f}" y1="{top - 4}" x2="{x:.1f}" y2="{bottom}" '
+            'stroke="var(--chart-now, #33473c)" stroke-width="1" stroke-dasharray="3 4" opacity=".4"/>'
+        )
+        parts.append(
+            f'<text x="{x + 6:.1f}" y="{top + 6}" font-size="10" fill="var(--chart-text-strong, #64796c)" '
+            'font-family="Instrument Sans, sans-serif" letter-spacing=".08em">NOW</text>'
+        )
+
+    parts.append(
+        f'<polyline points="{rural_line}" fill="none" stroke="var(--chart-rural, #b07a2a)" '
+        'stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity=".9"/>'
+    )
+    parts.append(
+        f'<polyline points="{city_line}" fill="none" stroke="var(--chart-line, #1f7a4f)" '
+        'stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>'
+    )
+
+    parts.append(
+        f'<circle cx="{xpos(count - 1):.1f}" cy="{_y(city[-1], y_max, top, bottom):.1f}" r="4" '
+        'fill="var(--chart-line, #1f7a4f)"/>'
+    )
+    parts.append(
+        f'<circle cx="{xpos(count - 1):.1f}" cy="{_y(rural[-1], y_max, top, bottom):.1f}" r="3.4" '
+        'fill="var(--chart-rural, #b07a2a)"/>'
+    )
+
+    for order, index in enumerate(_label_indices(count)):
+        alternate = " x-alt" if order % 2 else ""
+        parts.append(
+            f'<text class="x-tick{alternate}" x="{xpos(index):.1f}" y="{height - 12}" text-anchor="middle" '
+            'font-size="10.5" fill="var(--chart-text, #8b9c92)" font-family="Instrument Sans, sans-serif">'
+            f"{_fmt_time(stamps[index], span_hours)}</text>"
+        )
+
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 def chart_legend(peak_label: str = "US AQI") -> str:
     """Small category legend that sits under a chart."""
     keys = [band["name"] for band in AQI_BANDS[:5]]

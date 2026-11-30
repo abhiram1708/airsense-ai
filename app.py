@@ -55,11 +55,11 @@ try:
         who_comparisons,
     )
     from src.air_quality import fetch_air_quality, search_locations
-    from src.charts import aqi_chart, chart_legend, day_outlook_html
+    from src.charts import aqi_chart, chart_legend, comparison_chart, day_outlook_html
     from src.chat import answer_simple_question, ask_hosted_model, hosted_configured
+    from src.compare import compare_readings, option_label, rural_options
     from src.demo import demo_payload
     from src.design import SITE_CSS
-    from src.rankings import city_ranking, country_ranking, fetch_ranked_cities, sample_rankings
 except Exception as exc:
     # Uncaught import errors are redacted on Streamlit Community Cloud. Show
     # the real cause so a deployment issue can be diagnosed from the page.
@@ -141,15 +141,6 @@ def load_air(latitude: float, longitude: float):
 @st.cache_data(ttl=86_400, show_spinner=False)
 def find_places(query: str):
     return search_locations(query)
-
-
-@st.cache_data(ttl=300, show_spinner="Loading comparison boards…")
-def load_rankings():
-    """Return (rows, is_sample). Never raise, and cache the fallback briefly."""
-    try:
-        return fetch_ranked_cities(), False
-    except Exception:
-        return sample_rankings(), True
 
 
 def run_search(term: str) -> None:
@@ -348,7 +339,6 @@ chat_context.update(
             "change_7d_percent": period_change(7),
             "change_30d_percent": period_change(30),
         },
-        "rankings": {},
     }
 )
 
@@ -862,122 +852,211 @@ chat_context["health_advisory"] = {
 }
 
 # ---------------------------------------------------------------------------
-# Rankings
+# City versus rural
 # ---------------------------------------------------------------------------
 
-# Loaded this late on purpose: the hero, now strip, globe, forecast, history and
-# advisory have already been sent to the browser, so a slow ranking provider
-# cannot leave the page blank.
-try:
-    ranking_rows, rank_sample = load_rankings()
-except Exception:
-    ranking_rows, rank_sample = sample_rankings(), True
-
-selected_for_rank = {"name": city, "country": country, "aqi": aqi}
-local_rank = city_ranking(selected_for_rank, "India", ranking_rows) if ranking_rows else {"available": False}
-world_rank = city_ranking(selected_for_rank, "World", ranking_rows) if ranking_rows else {"available": False}
-country_rank = country_ranking(selected_for_rank, ranking_rows) if ranking_rows else {"available": False}
-
-chat_context["rankings"] = {
-    "india_position": local_rank.get("position"),
-    "india_total": local_rank.get("total"),
-    "india_cleanest": (local_rank.get("cleanest") or {}).get("name"),
-    "india_dirtiest": (local_rank.get("dirtiest") or {}).get("name"),
-    "world_position": world_rank.get("position"),
-    "world_total": world_rank.get("total"),
-    "world_cleanest": (world_rank.get("cleanest") or {}).get("name"),
-    "world_dirtiest": (world_rank.get("dirtiest") or {}).get("name"),
-    "country_position": country_rank.get("position"),
-    "country_total": country_rank.get("total"),
-    "is_sample": rank_sample,
-}
+# The rural side is a model grid point outside the urban core, chosen so the
+# reader can see the size of the urban increment without pretending it is a
+# regulatory monitor. Named references are used for the preset cities; any
+# other search gets four compass points 45 km out.
 
 st.html(
     f"""
     <div class="section">
       <div class="section-head">
         <div>
-          <div class="section-kicker">Rankings</div>
-          <h2 class="section-title">How this city compares.</h2>
+          <div class="section-kicker">City vs rural</div>
+          <h2 class="section-title">How much of this is the city?</h2>
         </div>
-        <p class="section-note">{'Sample board — the live ranking provider is temporarily unavailable, so values are illustrative.' if rank_sample else 'Live CAMS estimates for a fixed set of cities. The country board uses one representative city per country. Ranked cleanest first, all from the same hour of data.'}</p>
+        <p class="section-note">The same hour of model data at {city} and at a low-density reference point outside it. The gap is the urban increment — and it is not always positive.</p>
       </div>
     </div>
     """
 )
 
-default_rank_scope = "India" if country == "India" else "World cities"
-rank_scope = st.pills(
-    "Ranking scope",
-    ["India", "World cities", "Countries"],
-    default=default_rank_scope,
-    key=f"rank_scope_{country or 'world'}",
+rural_choices = rural_options(city, latitude, longitude)
+rural_labels = [option_label(option) for option in rural_choices]
+chosen_label = st.pills(
+    "Rural reference",
+    rural_labels,
+    default=rural_labels[0],
+    key=f"rural_ref_{city}_{latitude:.2f}_{longitude:.2f}",
     label_visibility="collapsed",
 )
+if not chosen_label:
+    chosen_label = rural_labels[0]
+rural_site = rural_choices[rural_labels.index(chosen_label)]
 
-if rank_scope == "Countries":
-    board = country_rank
-    scope_label = "countries"
-else:
-    board = local_rank if rank_scope == "India" else world_rank
-    scope_label = "Indian cities" if rank_scope == "India" else "world cities"
-
-if not board.get("available"):
-    st.caption("The comparison board could not be loaded right now. The rest of the page is unaffected.")
-else:
-    rows = board["rows"]
-    position = board.get("position")
-    total = board["total"]
-    cleanest = board["cleanest"]
-    dirtiest = board["dirtiest"]
-
-    subject = country if rank_scope == "Countries" and country else city
-    if position:
-        summary = (
-            f"<b>{subject}</b> is <b>{position}{'st' if position % 10 == 1 and position != 11 else 'nd' if position % 10 == 2 and position != 12 else 'rd' if position % 10 == 3 and position != 13 else 'th'}</b> "
-            f"cleanest of {total} {scope_label}."
-        )
+rural_payload = None
+rural_error = ""
+try:
+    if demo_mode:
+        rural_payload = demo_payload(rural_site["name"], country)
     else:
-        summary = f"{total} {scope_label} ranked cleanest first."
+        rural_payload = load_air(rural_site["latitude"], rural_site["longitude"])
+except Exception as exc:
+    rural_error = f"{type(exc).__name__}"
 
-    def rank_rows(items) -> str:
-        peak = max(row["aqi"] for row in rows) or 1.0
-        html = []
-        for row in items:
-            width = max(3.0, min(100.0, row["aqi"] / peak * 100))
-            if "city" in row:
-                sub = row["city"]
-            elif row.get("cities", 0) > 1:
-                sub = f"{row['cities']} cities"
-            else:
-                sub = row.get("country", "")
-            html.append(
-                f'<div class="rank-row{" me" if row.get("is_selected") else ""}">'
-                f'<span class="rank-n">{row["rank"]:02d}</span>'
-                f'<span class="rank-name">{row["name"]}<small>{sub}</small></span>'
-                f'<span class="rank-bar"><i style="width:{width:.0f}%;background:{row["band"]["color"]}"></i></span>'
-                f'<span class="rank-aqi">{row["aqi"]:.0f}</span>'
-                "</div>"
-            )
-        return "".join(html)
 
-    half = (len(rows) + 1) // 2
+def payload_reading(source: dict, key: str):
+    """Read a current value from any Open-Meteo-shaped payload."""
+    if not source:
+        return None
+    current_row = source.get("current") or {}
+    value = current_row.get(key)
+    if not is_missing(value):
+        return number(value)
+    frame = source.get("hourly")
+    if isinstance(frame, pd.DataFrame) and key in frame.columns:
+        reference = pd.to_datetime(current_row.get("time"), errors="coerce")
+        if pd.isna(reference):
+            reference = frame["time"].max()
+        recent = frame[frame["time"] <= reference][key].dropna()
+        if not recent.empty:
+            return number(recent.iloc[-1])
+    return None
+
+
+rural_readings = {key: payload_reading(rural_payload, key) for key in READING_KEYS}
+rural_aqi = payload_reading(rural_payload, "us_aqi")
+if rural_aqi is None and rural_readings.get("pm2_5") is not None:
+    rural_aqi = us_aqi_from_pm25(rural_readings["pm2_5"])
+
+comparison = compare_readings(readings, aqi, rural_readings, rural_aqi)
+rural_band = aqi_band(rural_aqi)
+delta = comparison["delta"]
+ratio = comparison["ratio"]
+
+if delta is None:
+    delta_label, delta_text, delta_class = "No paired reading", "—", "flat"
+elif abs(delta) < 3:
+    delta_label, delta_text, delta_class = "Near parity", f"{delta:+.0f}", "flat"
+elif delta > 0:
+    delta_label, delta_text, delta_class = "Urban increment", f"+{delta:.0f}", "up"
+else:
+    delta_label, delta_text, delta_class = "Rural higher", f"{delta:.0f}", "down"
+
+ratio_text = f"{ratio:.1f}× the rural value" if ratio else "ratio unavailable"
+
+chat_context["comparison"] = {
+    "city": city,
+    "city_aqi": None if aqi is None else round(float(aqi)),
+    "rural_name": rural_site["name"],
+    "rural_distance_km": round(float(rural_site["distance"])),
+    "rural_direction": rural_site["direction"],
+    "rural_aqi": None if rural_aqi is None else round(float(rural_aqi)),
+    "delta": None if delta is None else round(float(delta)),
+    "ratio": None if ratio is None else round(float(ratio), 2),
+    "top_gaps": [
+        {
+            "label": row["label"],
+            "city": round(row["city"], 1),
+            "rural": round(row["rural"], 1),
+            "ratio": round(row["ratio"], 2),
+        }
+        for row in comparison["gaps"][:3]
+    ],
+    "insights": comparison["insights"],
+    "is_sample_data": demo_mode,
+}
+
+if rural_payload is None:
+    st.caption(
+        "The rural reference could not be loaded right now"
+        + (f" ({rural_error})." if rural_error else ".")
+        + " The rest of the page is unaffected."
+    )
+else:
+    city_colour = band.get("color", "#1f7a4f")
+    rural_colour = rural_band.get("color", "#b07a2a")
+
+    gap_rows = "".join(
+        f'<div class="gap-row">'
+        f'<span class="gap-label">{row["label"]}<small>{row["note"]}</small></span>'
+        f'<span class="gap-values">{row["city"]:.1f} <i>/</i> {row["rural"]:.1f}</span>'
+        f'<span class="gap-track"><i style="width:{row["bar"]:.0f}%;background:'
+        f'{"var(--chart-line)" if row["ratio"] >= 1 else "var(--chart-rural)"}"></i></span>'
+        f'<span class="gap-ratio">{row["ratio"]:.1f}×</span>'
+        f"</div>"
+        for row in comparison["gaps"]
+    )
+    if not gap_rows:
+        gap_rows = '<div class="gap-empty">No paired pollutant values came back for this hour.</div>'
+
+    insight_rows = "".join(f"<li>{text}</li>" for text in comparison["insights"])
+    chart_block = ""
+    if not future.empty and isinstance(rural_payload.get("hourly"), pd.DataFrame):
+        rural_hourly = rural_payload["hourly"]
+        if "time" in rural_hourly.columns and "us_aqi" in rural_hourly.columns:
+            city_series = future[future["time"] >= reference_time.floor("h")][["time", "us_aqi"]]
+            rural_series = rural_hourly[rural_hourly["time"] >= reference_time.floor("h")][["time", "us_aqi"]]
+            paired = city_series.merge(rural_series, on="time", suffixes=("_city", "_rural")).head(48)
+            paired = paired.dropna(subset=["us_aqi_city", "us_aqi_rural"])
+            if not paired.empty:
+                chart_svg = comparison_chart(
+                    paired["time"],
+                    paired["us_aqi_city"],
+                    paired["us_aqi_rural"],
+                    height=250,
+                    chart_id="compare",
+                    aria=f"US AQI at {city} and {rural_site['name']} over the next 48 hours",
+                )
+                chart_block = f"""
+                <div class="panel compare-chart">
+                  <div class="panel-head">
+                    <span class="panel-label">Next 48 hours · hourly US AQI</span>
+                    <span class="panel-badge">model forecast</span>
+                  </div>
+                  <div class="compare-legend">
+                    <span><i style="background:var(--chart-line)"></i>{city}</span>
+                    <span><i style="background:var(--chart-rural)"></i>{rural_site["name"]}</span>
+                  </div>
+                  {chart_svg}
+                  {chart_legend()}
+                </div>
+                """
+                chart_block = textwrap.indent(textwrap.dedent(chart_block), "        ")
+
     html_block(
         f"""
-        <div class="section-body rank-body">
-          <div class="panel rank-panel">
-            <div class="rank-summary">
-              <div>{summary}</div>
-              <div class="rank-extremes">
-                <span><i style="background:{cleanest['band']['color']}"></i>Cleanest · {cleanest['name']} {cleanest['aqi']:.0f}</span>
-                <span><i style="background:{dirtiest['band']['color']}"></i>Highest · {dirtiest['name']} {dirtiest['aqi']:.0f}</span>
+        <div class="section-body compare-body">
+          <div class="compare-top">
+            <div class="compare-card">
+              <span class="compare-tag">City · {city}</span>
+              <b style="color:{city_colour}">{aqi_label(aqi)}</b>
+              <small>{band.get("name", "—")}</small>
+              <span class="compare-where">{latitude:.2f}, {longitude:.2f}</span>
+            </div>
+            <div class="compare-delta {delta_class}">
+              <span>{delta_label}</span>
+              <b>{delta_text}</b>
+              <small>{ratio_text}</small>
+            </div>
+            <div class="compare-card">
+              <span class="compare-tag">Rural · {rural_site["name"]}</span>
+              <b style="color:{rural_colour}">{aqi_label(rural_aqi)}</b>
+              <small>{rural_band.get("name", "—")}</small>
+              <span class="compare-where">{rural_site["distance"]:.0f} km {rural_site["direction"]}</span>
+            </div>
+          </div>
+          {chart_block}
+          <div class="compare-bottom">
+            <div class="panel compare-gaps">
+              <div class="panel-head">
+                <span class="panel-label">Pollutant gap · city / rural</span>
+                <span class="panel-badge">µg/m³</span>
               </div>
+              <div class="gap-list">{gap_rows}</div>
+              <div class="panel-foot">Bars show the city-to-rural ratio; green means the city is higher, amber means the rural point is. A ratio near 1.0× is parity.</div>
             </div>
-            <div class="rank-cols">
-              <div class="rank-col">{rank_rows(rows[:half])}</div>
-              <div class="rank-col">{rank_rows(rows[half:])}</div>
+            <div class="panel compare-notes">
+              <div class="panel-head">
+                <span class="panel-label">What the gap says</span>
+                <span class="panel-badge">reading</span>
+              </div>
+              <ul class="compare-insights">{insight_rows}</ul>
+              <div class="panel-foot">The rural side is a model grid point outside the urban core, not a monitor. {'Sample data — the provider is unreachable, so this is a layout preview.' if demo_mode else 'Both sides are Open-Meteo CAMS estimates for the same hour.'}</div>
             </div>
-            <div class="panel-foot">Cleanest first · {total} {scope_label} · {'Sample board — live ranking provider unavailable, values labelled for layout preview only.' if rank_sample else ('One representative city per country · Open-Meteo CAMS estimates, refreshed every 15 minutes.' if rank_scope == 'Countries' else 'Open-Meteo CAMS estimates, refreshed every 15 minutes.')}</div>
           </div>
         </div>
         """

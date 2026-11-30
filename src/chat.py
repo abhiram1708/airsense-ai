@@ -48,15 +48,6 @@ def _city(context):
     return context.get("location") or "this city"
 
 
-def _ordinal(value):
-    number = int(round(float(value)))
-    if 10 <= number % 100 <= 20:
-        suffix = "th"
-    else:
-        suffix = {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
-    return f"{number}{suffix}"
-
-
 def _current_line(context):
     aqi = _number(context.get("current_aqi"))
     if aqi is None:
@@ -124,32 +115,39 @@ def _forecast_answer(context):
     return " ".join(parts)
 
 
-def _ranking_answer(context):
-    rankings = context.get("rankings") or {}
+def _comparison_answer(context):
+    comparison = context.get("comparison") or {}
     place = _place(context)
-    india_pos = _number(rankings.get("india_position"))
-    india_total = _number(rankings.get("india_total"))
-    world_pos = _number(rankings.get("world_position"))
-    world_total = _number(rankings.get("world_total"))
-    india_cleanest = rankings.get("india_cleanest")
-    india_dirtiest = rankings.get("india_dirtiest")
-    world_cleanest = rankings.get("world_cleanest")
-    world_dirtiest = rankings.get("world_dirtiest")
+    rural_name = comparison.get("rural_name")
+    city_aqi = _number(comparison.get("city_aqi"))
+    rural_aqi = _number(comparison.get("rural_aqi"))
+    delta = _number(comparison.get("delta"))
+    ratio = _number(comparison.get("ratio"))
+    gaps = comparison.get("top_gaps") or []
 
-    if india_pos is None and world_pos is None:
-        return "The comparison boards are not available for this place right now."
+    if city_aqi is None or rural_aqi is None:
+        return f"I do not have a paired city-versus-rural reading for {place} right now."
 
-    parts = []
-    city_name = _city(context)
-    if india_pos and india_total:
-        parts.append(f"In the live Indian board, {city_name} ranks {_ordinal(india_pos)} cleanest of {int(india_total)} cities.")
-    if world_pos and world_total:
-        parts.append(f"Across the world board it is {_ordinal(world_pos)} cleanest of {int(world_total)} cities.")
-    if india_pos and india_cleanest and india_dirtiest:
-        parts.append(f"Today's cleanest Indian city in the set is {india_cleanest}; the highest reading is {india_dirtiest}.")
-    elif world_pos and world_cleanest and world_dirtiest:
-        parts.append(f"Today's cleanest city in the world board is {world_cleanest}; the highest is {world_dirtiest}.")
-    parts.append("All boards use the same hour of model data, so they are directly comparable but still estimates.")
+    parts = [
+        f"{_city(context)} is at US AQI {city_aqi:.0f} while {rural_name} is at {rural_aqi:.0f}."
+    ]
+    if delta is not None:
+        if abs(delta) < 3:
+            parts.append("The two are effectively at parity this hour, so the urban increment is within the model's own noise.")
+        elif delta > 0:
+            about = f" — about {ratio:.1f}× the rural value" if ratio else ""
+            parts.append(f"That is an urban increment of {delta:.0f} points{about}.")
+        else:
+            parts.append(
+                f"The rural reference is actually {abs(delta):.0f} points higher, which usually means regional smoke, dust or downwind ozone is masking the usual city penalty."
+            )
+    if gaps:
+        lead = gaps[0]
+        if lead["ratio"] >= 1.25:
+            parts.append(f"The clearest city fingerprint is {lead['label']} at {lead['ratio']:.1f}× the rural value.")
+        elif lead["ratio"] <= 0.8:
+            parts.append(f"{lead['label']} is {1 / lead['ratio']:.1f}× higher outside the city, the expected downwind pattern.")
+    parts.append("The rural point is a model grid reference, not a monitor, so treat the gap as an estimate of the urban increment.")
     return " ".join(parts)
 
 
@@ -200,9 +198,9 @@ TOPICS = [
         "answer": lambda c: _forecast_answer(c),
     },
     {
-        "id": "ranking",
-        "keys": ["rank", "ranking", "compare", "cleanest city", "dirtiest", "other cities", "around the world", "how does", "better than"],
-        "answer": lambda c: _ranking_answer(c),
+        "id": "comparison",
+        "keys": ["compare", "comparison", "rural", "city vs", "city versus", "urban", "outside the city", "cleaner outside", "better than", "difference"],
+        "answer": lambda c: _comparison_answer(c),
     },
     {
         "id": "history",
