@@ -135,7 +135,7 @@ def rural_options(city: str, latitude: float, longitude: float) -> list[dict]:
         lat, lon = _offset(latitude, longitude, 45.0, bearing)
         options.append(
             {
-                "name": f"45 km {label}",
+                "name": f"{label.title()} point",
                 "latitude": lat,
                 "longitude": lon,
                 "distance": 45.0,
