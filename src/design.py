@@ -321,7 +321,11 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
     padding: .28rem .7rem !important;
     min-height: 0 !important;
 }
-[data-testid="stPills"] button[aria-checked="true"], [data-testid="stButtonGroup"] button[aria-checked="true"] {
+[data-testid="stPills"] button[aria-checked="true"],
+[data-testid="stButtonGroup"] button[aria-checked="true"],
+[data-testid="stButtonGroup"] button[kind="pillsActive"],
+[data-testid="stPills"] button[kind="pillsActive"],
+[data-testid="stBaseButton-pillsActive"] {
     background: var(--green-soft) !important;
     border-color: var(--green) !important;
     color: var(--green-deep) !important;
@@ -961,7 +965,10 @@ html:has(.airsense-dark) [data-testid="stButtonGroup"] button {
 html:has(.airsense-dark) [data-testid="stPills"] button p,
 html:has(.airsense-dark) [data-testid="stButtonGroup"] button p { color: inherit !important; }
 html:has(.airsense-dark) [data-testid="stPills"] button[aria-checked="true"],
-html:has(.airsense-dark) [data-testid="stButtonGroup"] button[aria-checked="true"] {
+html:has(.airsense-dark) [data-testid="stButtonGroup"] button[aria-checked="true"],
+html:has(.airsense-dark) [data-testid="stButtonGroup"] button[kind="pillsActive"],
+html:has(.airsense-dark) [data-testid="stPills"] button[kind="pillsActive"],
+html:has(.airsense-dark) [data-testid="stBaseButton-pillsActive"] {
     background: var(--green-soft) !important;
     border-color: rgba(75, 217, 155, .55) !important;
     color: var(--green-deep) !important;
