@@ -57,6 +57,17 @@ try:
     )
     from src.air_quality import fetch_air_quality, search_locations
     from src.charts import aqi_chart, chart_legend, comparison_chart, day_outlook_html
+    # Streamlit Community Cloud can keep an imported submodule in memory across
+    # a hot reload. If the cached copy predates this file, re-read it from disk
+    # before importing names that the new version defines.
+    import importlib
+    import sys
+
+    import src.chat as _chat_module
+
+    if not hasattr(_chat_module, "FREE_MODEL_FALLBACKS"):
+        sys.modules.pop("src.chat", None)
+        importlib.import_module("src.chat")
     from src.chat import (
         FREE_MODEL_FALLBACKS,
         answer_simple_question,
