@@ -79,6 +79,12 @@ try:
     )
     from src.compare import compare_readings, option_label, rural_options
     from src.demo import demo_payload
+
+    import src.design as _design_module
+
+    if ".st-key-chat_dash" not in getattr(_design_module, "SITE_CSS", ""):
+        sys.modules.pop("src.design", None)
+        importlib.import_module("src.design")
     from src.design import SITE_CSS
 except Exception as exc:
     # Uncaught import errors are redacted on Streamlit Community Cloud. Show
