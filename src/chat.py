@@ -6,6 +6,8 @@ Two layers:
   * optional hosted / local LLM calls that receive the same live context.
 """
 
+from __future__ import annotations
+
 import json
 import os
 
@@ -497,6 +499,178 @@ def ask_local_ollama(
         return response.json()["message"]["content"]
     except (KeyError, TypeError):
         raise RuntimeError("Ollama returned an unexpected response.")
+
+
+# ---------------------------------------------------------------------------
+# Free hosted models (OpenRouter, OpenAI-compatible)
+# ---------------------------------------------------------------------------
+
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+
+# Used when the live catalogue cannot be reached. The dashboard asks OpenRouter
+# for its current free models first, so this list is only a safety net.
+FREE_MODEL_FALLBACKS = [
+    {"id": "google/gemma-4-31b-it:free", "name": "Gemma 4 31B"},
+    {"id": "nvidia/nemotron-3-ultra-550b-a55b:free", "name": "Nemotron 3 Ultra"},
+    {"id": "nvidia/nemotron-3.5-lightning:free", "name": "Nemotron 3.5 Lightning"},
+    {"id": "liquid/lfm-3-1.7b:free", "name": "LFM3 1.7B"},
+    {"id": "particle-ai/particle-1:free", "name": "Particle-1"},
+]
+
+
+def openrouter_api_key(session_key: str | None = None) -> str:
+    """Return a session key first, then a configured environment/secret key."""
+    key = (session_key or "").strip()
+    return key or str(_setting("OPENROUTER_API_KEY") or "").strip()
+
+
+def _free_model_entries(payload) -> list:
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return []
+    models = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        model_id = str(row.get("id") or "")
+        if not model_id.endswith(":free"):
+            continue
+        pricing = row.get("pricing") or {}
+        try:
+            prompt_price = float(pricing.get("prompt", "1"))
+            completion_price = float(pricing.get("completion", "1"))
+        except (TypeError, ValueError):
+            continue
+        if prompt_price > 0 or completion_price > 0:
+            continue
+        name = str(row.get("name") or model_id).replace(" (free)", "").strip()
+        models.append(
+            {
+                "id": model_id,
+                "name": name or model_id,
+                "context": row.get("context_length"),
+            }
+        )
+    models.sort(key=lambda item: (item["name"].lower(), item["id"]))
+    return models
+
+
+def list_openrouter_free_models(timeout: int = 8) -> list:
+    """Fetch the current zero-price text models from OpenRouter.
+
+    Returns an empty list when the catalogue is unreachable; callers can fall
+    back to FREE_MODEL_FALLBACKS.
+    """
+    try:
+        response = requests.get(
+            f"{OPENROUTER_BASE_URL}/models",
+            headers={"User-Agent": "AirSense/1.0"},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return _free_model_entries(response.json())
+    except Exception:
+        return []
+
+
+def _openrouter_headers(api_key: str) -> dict:
+    return {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://airsense-ai-jain.streamlit.app",
+        "X-Title": "AirSense",
+    }
+
+
+def _openrouter_error(status: int) -> RuntimeError:
+    if status == 401:
+        return RuntimeError("The free-model provider rejected the API key. Check the key and try again.")
+    if status == 402:
+        return RuntimeError("This model needs credits on your provider account. Pick another free model.")
+    if status == 404:
+        return RuntimeError("That free model is no longer available. Pick another one from the list.")
+    if status == 429:
+        return RuntimeError("The free model is rate-limited right now. Wait a moment or pick another model.")
+    return RuntimeError(f"The free-model provider returned HTTP {status}.")
+
+
+def ask_openrouter(
+    prompt: str,
+    context: dict,
+    history=None,
+    model: str = "meta-llama/llama-3.3-70b-instruct:free",
+    api_key: str | None = None,
+) -> str:
+    """Ask a free OpenRouter model through its OpenAI-compatible endpoint."""
+    key = openrouter_api_key(api_key)
+    if not key:
+        raise RuntimeError("Add a free OpenRouter API key to use a hosted model.")
+    response = requests.post(
+        f"{OPENROUTER_BASE_URL}/chat/completions",
+        headers=_openrouter_headers(key),
+        json={
+            "model": model,
+            "messages": _build_messages(prompt, context, history),
+            "temperature": 0.35,
+            "max_tokens": 900,
+        },
+        timeout=90,
+    )
+    if response.status_code != 200:
+        raise _openrouter_error(response.status_code)
+    try:
+        return response.json()["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError("The free model returned an unexpected response.")
+
+
+def stream_openrouter(
+    prompt: str,
+    context: dict,
+    history=None,
+    model: str = "meta-llama/llama-3.3-70b-instruct:free",
+    api_key: str | None = None,
+):
+    """Yield token chunks from a free OpenRouter model (server-sent events)."""
+    key = openrouter_api_key(api_key)
+    if not key:
+        raise RuntimeError("Add a free OpenRouter API key to use a hosted model.")
+
+    with requests.post(
+        f"{OPENROUTER_BASE_URL}/chat/completions",
+        headers=_openrouter_headers(key),
+        json={
+            "model": model,
+            "messages": _build_messages(prompt, context, history),
+            "temperature": 0.35,
+            "max_tokens": 900,
+            "stream": True,
+        },
+        timeout=(10, 120),
+        stream=True,
+    ) as response:
+        if response.status_code != 200:
+            raise _openrouter_error(response.status_code)
+        for raw_line in response.iter_lines(decode_unicode=True):
+            if not raw_line:
+                continue
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                payload = json.loads(data)
+            except (TypeError, ValueError):
+                continue
+            choices = payload.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            content = delta.get("content")
+            if content:
+                yield content
 
 
 def ask_hosted_model(prompt: str, context: dict, history=None) -> str:

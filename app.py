@@ -12,6 +12,7 @@ import json
 import math
 import sys
 import textwrap
+import html as html_lib
 from pathlib import Path
 
 import pandas as pd
@@ -56,7 +57,15 @@ try:
     )
     from src.air_quality import fetch_air_quality, search_locations
     from src.charts import aqi_chart, chart_legend, comparison_chart, day_outlook_html
-    from src.chat import answer_simple_question, ask_hosted_model, hosted_configured
+    from src.chat import (
+        FREE_MODEL_FALLBACKS,
+        answer_simple_question,
+        ask_local_ollama,
+        list_local_models,
+        list_openrouter_free_models,
+        openrouter_api_key,
+        stream_openrouter,
+    )
     from src.compare import compare_readings, option_label, rural_options
     from src.demo import demo_payload
     from src.design import SITE_CSS
@@ -121,6 +130,12 @@ if "chat_open" not in st.session_state:
     st.session_state.chat_open = False
 if "chat_pending" not in st.session_state:
     st.session_state.chat_pending = None
+if "chat_model" not in st.session_state:
+    st.session_state.chat_model = "rules"
+if "openrouter_key" not in st.session_state:
+    st.session_state.openrouter_key = ""
+if "chat_error" not in st.session_state:
+    st.session_state.chat_error = None
 if "theme" not in st.session_state:
     st.session_state.theme = "light"
 
@@ -1109,25 +1124,15 @@ st.html(
 )
 
 # ---------------------------------------------------------------------------
-# Floating assistant
+# Floating assistant dashboard
 # ---------------------------------------------------------------------------
 
-SUGGESTIONS = {
-    "Today’s air": "What does my AQI mean right now?",
-    "Best time": "When is the cleanest time to go outside today?",
-    "Tomorrow?": "Will the air be better tomorrow?",
-    "Can I run?": "Is it safe to run outside today?",
-}
-
-
-def reply(prompt: str) -> str:
-    history = st.session_state.chat_history
-    if hosted_configured():
-        try:
-            return ask_hosted_model(prompt, chat_context, history)
-        except Exception:
-            pass
-    return answer_simple_question(prompt, chat_context)
+SUGGESTIONS = [
+    ("What does my AQI mean right now?", "Explain today’s reading in plain language."),
+    ("When is the cleanest time to go outside?", "Find the best window in the next twelve hours."),
+    ("How does this city compare with the countryside?", "Show the urban increment and the pollutant gaps."),
+    ("Is it safe to run outside today?", "Check the dose and the air before a hard effort."),
+]
 
 
 def push_message(role: str, content: str) -> None:
@@ -1135,81 +1140,327 @@ def push_message(role: str, content: str) -> None:
     st.session_state.chat_history = st.session_state.chat_history[-24:]
 
 
-def remember_suggestion() -> None:
-    value = st.session_state.get("chat_suggestion")
-    if value:
-        st.session_state.chat_pending = SUGGESTIONS.get(value)
+def queue_prompt(prompt: str) -> None:
+    st.session_state.chat_pending = prompt
 
 
-with st.container(key="chat_fab"):
-    if st.button("💬", key="chat_toggle", help="Ask AirSense about the air"):
-        st.session_state.chat_open = not st.session_state.chat_open
-        st.session_state.chat_pending = None
+def reset_chat() -> None:
+    st.session_state.chat_history = []
+    st.session_state.chat_pending = None
+    st.session_state.chat_error = None
 
+
+def close_chat() -> None:
+    st.session_state.chat_open = False
+    st.session_state.chat_pending = None
+    st.session_state.chat_error = None
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def free_model_catalogue() -> list:
+    models = list_openrouter_free_models()
+    return models or FREE_MODEL_FALLBACKS
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def local_ollama_models() -> list:
+    return list_local_models()
+
+
+def model_choices(api_key: str) -> dict:
+    choices = {"rules": "AirSense rules · offline, no key"}
+    if api_key:
+        for item in free_model_catalogue():
+            choices[f"openrouter:{item['id']}"] = f"{item['name']} · free"
+    choices["ollama"] = "Ollama · on this Mac"
+    return choices
+
+
+def answer_for(prompt: str):
+    """Return (answer, already_rendered). Hosted answers stream into the page."""
+    st.session_state.chat_error = None
+    model = st.session_state.get("chat_model", "rules")
+    history = list(st.session_state.chat_history)
+    if history and history[-1].get("role") == "user" and history[-1].get("content") == prompt:
+        history = history[:-1]
+
+    if model.startswith("openrouter:"):
+        model_id = model.split(":", 1)[1]
+        key = openrouter_api_key(st.session_state.get("openrouter_key"))
+        if not key:
+            st.session_state.chat_error = "Connect a free OpenRouter key to use a hosted model."
+            return answer_simple_question(prompt, chat_context), False
+        try:
+            stream = stream_openrouter(
+                prompt,
+                chat_context,
+                history,
+                model=model_id,
+                api_key=key,
+            )
+            text = st.write_stream(stream)
+            if text and text.strip():
+                return text, True
+            st.session_state.chat_error = "The free model returned an empty answer."
+        except Exception as exc:
+            st.session_state.chat_error = str(exc) or "The free model could not answer."
+        return answer_simple_question(prompt, chat_context), False
+
+    if model == "ollama":
+        installed = local_ollama_models()
+        if not installed:
+            st.session_state.chat_error = "Ollama is not reachable on this machine."
+            return answer_simple_question(prompt, chat_context), False
+        try:
+            return ask_local_ollama(prompt, chat_context, history, model=installed[0]), False
+        except Exception as exc:
+            st.session_state.chat_error = str(exc)
+            return answer_simple_question(prompt, chat_context), False
+
+    return answer_simple_question(prompt, chat_context), False
+
+
+GLOW_BRIDGE = """
+<script>
+(function () {
+  const parent = window.parent;
+  let doc;
+  try { doc = parent.document; } catch (error) { return; }
+  const root = doc.documentElement;
+  const opened = __OPEN__;
+  root.classList.toggle('airsense-chat-open', opened);
+  const reduce = parent.matchMedia && parent.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const state = parent.__airsenseGlow || (parent.__airsenseGlow = {
+    x: parent.innerWidth * 0.5,
+    y: parent.innerHeight * 0.32,
+    tx: parent.innerWidth * 0.5,
+    ty: parent.innerHeight * 0.32,
+    raf: 0,
+    handler: null
+  });
+  const apply = function () {
+    root.style.setProperty('--glow-x', state.x.toFixed(1) + 'px');
+    root.style.setProperty('--glow-y', state.y.toFixed(1) + 'px');
+  };
+  if (state.raf) parent.cancelAnimationFrame(state.raf);
+  if (state.handler) parent.removeEventListener('pointermove', state.handler);
+  state.handler = function (event) {
+    state.tx = event.clientX;
+    state.ty = event.clientY;
+    if (reduce) {
+      state.x = state.tx;
+      state.y = state.ty;
+      apply();
+    }
+  };
+  parent.addEventListener('pointermove', state.handler, { passive: true });
+  const frame = function () {
+    if (reduce) {
+      state.x = state.tx;
+      state.y = state.ty;
+    } else {
+      state.x += (state.tx - state.x) * 0.11;
+      state.y += (state.ty - state.y) * 0.11;
+    }
+    apply();
+    state.raf = parent.requestAnimationFrame(frame);
+  };
+  apply();
+  state.raf = parent.requestAnimationFrame(frame);
+  const scrollThread = function () {
+    if (!opened) return;
+    const thread = doc.querySelector('.st-key-chat_thread');
+    if (!thread) return;
+    thread.scrollTop = thread.scrollHeight;
+    const blocks = thread.querySelectorAll('[data-testid="stVerticalBlock"]');
+    if (blocks.length) {
+      const last = blocks[blocks.length - 1];
+      last.scrollTop = last.scrollHeight;
+    }
+  };
+  setTimeout(scrollThread, 90);
+  setTimeout(scrollThread, 380);
+  setTimeout(scrollThread, 1000);
+  const watchThread = function () {
+    if (!opened) return;
+    const thread = doc.querySelector('.st-key-chat_thread');
+    if (!thread) return;
+    const observer = new parent.MutationObserver(function () { scrollThread(); });
+    observer.observe(thread, { childList: true, subtree: true, characterData: true });
+    setTimeout(function () { observer.disconnect(); }, 15000);
+  };
+  setTimeout(watchThread, 250);
+  /* __COUNT__ */
+})();
+</script>
+"""
+
+
+if not st.session_state.chat_open:
+    with st.container(key="chat_fab"):
+        if st.button("💬", key="chat_toggle", help="Open the AirSense assistant"):
+            st.session_state.chat_open = True
+            st.session_state.chat_error = None
+
+api_key = openrouter_api_key(st.session_state.get("openrouter_key"))
+choices = model_choices(api_key) if st.session_state.chat_open else {}
 if st.session_state.chat_open:
-    with st.container(key="chat_panel"):
-        st.markdown(
-            '<div class="chat-head">'
-            '<div class="chat-title">Ask Air<span>Sense</span></div>'
-            '</div>'
-            f'<div class="chat-sub">{city} · {band.get("name", "no reading")}</div>',
-            unsafe_allow_html=True,
-        )
-        with st.container(key="chat_close"):
-            if st.button("✕", key="chat_close_btn", help="Close"):
-                st.session_state.chat_open = False
-                st.rerun()
+    if st.session_state.get("chat_model") not in choices:
+        st.session_state.chat_model = "rules"
 
-        st.markdown('<div class="chat-rule"></div>', unsafe_allow_html=True)
-
-        st.pills(
-            "Suggested questions",
-            list(SUGGESTIONS.keys()),
-            key="chat_suggestion",
-            label_visibility="collapsed",
-            on_change=remember_suggestion,
-        )
-
-        thread = st.container(key="chat_thread", height=190, border=False)
-        with thread:
-            if not st.session_state.chat_history:
-                st.markdown(
-                    f"I’m reading **{city}** right now — US AQI **{('—' if aqi is None else f'{aqi:.0f}')}** "
-                    f"({band.get('name', 'unavailable')}). Ask me about the number, a pollutant, "
-                    "the forecast, how this city compares, or what to do with your afternoon.",
-                    unsafe_allow_html=True,
-                )
-            for message in st.session_state.chat_history:
-                with st.chat_message(message["role"]):
-                    st.markdown(message["content"])
-
-        with st.form("chat_form", clear_on_submit=True, border=False):
-            text_col, send_col = st.columns([5, 1], vertical_alignment="center")
-            with text_col:
-                typed = st.text_input(
-                    "Message",
-                    placeholder="Ask about the air…",
-                    label_visibility="collapsed",
-                    key="chat_text",
-                )
-            with send_col:
-                sent = st.form_submit_button("↑", type="primary")
-
-        st.markdown(
-            '<div class="chat-foot">Grounded in the live reading above. Educational guidance, not medical advice.</div>',
-            unsafe_allow_html=True,
-        )
-
-    prompt = None
-    if typed and sent:
-        prompt = typed.strip()
-    elif st.session_state.chat_pending:
-        prompt = st.session_state.chat_pending
-        st.session_state.chat_pending = None
-
+    prompt = st.session_state.get("chat_pending")
     if prompt:
+        st.session_state.chat_pending = None
         push_message("user", prompt)
-        with st.spinner("Reading the air…"):
-            answer = reply(prompt)
-        push_message("assistant", answer)
-        st.rerun()
+
+    with st.container(key="chat_dash"):
+        with st.container(key="chat_shell"):
+            with st.container(key="chat_close"):
+                if st.button("✕", key="chat_close_btn", help="Close the assistant"):
+                    close_chat()
+                    st.rerun()
+
+            safe_city = html_lib.escape(str(city))
+            safe_country = html_lib.escape(str(country))
+            safe_category = html_lib.escape(str(band.get("name", "no reading")))
+            st.markdown(
+                '<div class="chat-dash-head">'
+                '<div class="chat-dash-brand">'
+                '<div class="chat-dash-mark">🌿</div>'
+                '<div>'
+                '<div class="chat-dash-title">Ask Air<span>Sense</span></div>'
+                f'<div class="chat-dash-sub">Live air, honestly answered · {safe_city}, {safe_country}</div>'
+                '</div>'
+                '</div>'
+                f'<div class="chat-dash-live"><i></i>US AQI {aqi_label(aqi)} · {safe_category}</div>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+
+            with st.container(key="chat_controls"):
+                model_col, action_col = st.columns([5, 1.15], vertical_alignment="bottom")
+                with model_col:
+                    selected_model = st.selectbox(
+                        "Model",
+                        list(choices.keys()),
+                        format_func=lambda key: choices[key],
+                        key="chat_model",
+                    )
+                with action_col:
+                    st.button(
+                        "New chat",
+                        key="chat_new",
+                        on_click=reset_chat,
+                        use_container_width=True,
+                    )
+
+            with st.expander(
+                "Use a free hosted model",
+                expanded=False,
+            ):
+                st.markdown(
+                    "Free models from **OpenRouter** need a key, but the key is free and this "
+                    "session keeps it in memory only — it is never written to the repository. "
+                    "Without a key, AirSense answers from its offline air-quality knowledge base."
+                )
+                if api_key:
+                    st.caption(
+                        "A key is connected. Pick any free model in the menu above."
+                        if not st.session_state.get("openrouter_key")
+                        else "Your free OpenRouter key is connected for this browser session."
+                    )
+                with st.form("openrouter_key_form", clear_on_submit=True, border=False):
+                    key_input = st.text_input(
+                        "OpenRouter API key",
+                        type="password",
+                        placeholder="sk-or-v1-…",
+                        label_visibility="collapsed",
+                    )
+                    connected = st.form_submit_button("Connect free model", type="primary")
+                link_col, note_col = st.columns([1, 2.2], vertical_alignment="center")
+                with link_col:
+                    st.link_button("Get a free key ↗", "https://openrouter.ai/keys", use_container_width=True)
+                with note_col:
+                    st.caption("Free models may be rate-limited at busy times. Offline rules always work.")
+                if connected and key_input.strip():
+                    st.session_state.openrouter_key = key_input.strip()
+                    st.rerun()
+                if st.session_state.get("openrouter_key"):
+                    if st.button("Disconnect this key", key="disconnect_key"):
+                        st.session_state.openrouter_key = ""
+                        st.session_state.chat_model = "rules"
+                        st.rerun()
+
+            with st.container(key="chat_thread", border=False):
+                if not st.session_state.chat_history:
+                    st.markdown(
+                        '<div class="chat-empty">'
+                        f'<div class="chat-empty-kicker">Ground truth · {safe_city}</div>'
+                        '<h2>Ask the air.</h2>'
+                        '<p>Today’s reading, the next 48 hours, the pollutants behind the number, '
+                        'and how the city compares with the countryside — answered from the live '
+                        'context on this page.</p>'
+                        '<div class="chat-empty-sig">Pick a question, or type your own below</div>'
+                        '</div>',
+                        unsafe_allow_html=True,
+                    )
+                    suggestion_cols = st.columns(2)
+                    for index, (label, _hint) in enumerate(SUGGESTIONS):
+                        with suggestion_cols[index % 2]:
+                            st.button(
+                                label,
+                                key=f"chat_suggestion_{index}",
+                                on_click=queue_prompt,
+                                args=(label,),
+                                use_container_width=True,
+                            )
+
+                for message in st.session_state.chat_history:
+                    avatar = "🌿" if message["role"] == "assistant" else "🧑"
+                    with st.chat_message(message["role"], avatar=avatar):
+                        st.markdown(message["content"])
+
+                if prompt:
+                    with st.chat_message("assistant", avatar="🌿"):
+                        answer, rendered = answer_for(prompt)
+                        if not rendered:
+                            st.markdown(answer)
+                        if st.session_state.chat_error:
+                            st.caption(
+                                f"{st.session_state.chat_error} Answered from the offline knowledge base."
+                            )
+                    push_message("assistant", answer)
+
+            with st.container(key="chat_composer"):
+                with st.form("chat_form", clear_on_submit=True, border=False):
+                    text_col, send_col = st.columns([7, 1], vertical_alignment="center")
+                    with text_col:
+                        typed = st.text_input(
+                            "Message",
+                            placeholder="Ask about the air…",
+                            label_visibility="collapsed",
+                            key="chat_text",
+                        )
+                    with send_col:
+                        sent = st.form_submit_button("↑", type="primary")
+                if sent and typed.strip():
+                    st.session_state.chat_pending = typed.strip()
+                    st.rerun()
+
+            active_label = choices.get(st.session_state.get("chat_model"), "AirSense rules")
+            st.markdown(
+                '<div class="chat-dash-foot">'
+                f'<span>Grounded in <b>Open-Meteo</b> CAMS · {safe_city}</span>'
+                f'<span>{html_lib.escape(active_label)} · educational, not medical advice</span>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+
+with st.container(key="glow_bridge"):
+    components.html(
+        GLOW_BRIDGE.replace("__OPEN__", "true" if st.session_state.chat_open else "false").replace(
+            "__COUNT__", f"messages: {len(st.session_state.chat_history)}"
+        ),
+        height=0,
+        scrolling=False,
+    )

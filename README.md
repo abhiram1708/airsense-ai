@@ -6,8 +6,11 @@ An air-quality monitoring and PM2.5 forecasting prototype.
 - Current and hourly pollutant data from Open-Meteo Air Quality API.
 - Provider-reported US AQI and European AQI shown separately.
 - A Random Forest baseline estimating next-hour PM2.5 concentration.
-- A free, rule-based scientific Q&A assistant for the public website.
-- An optional local Gemma chatbot through Ollama on your Mac.
+- A full-screen assistant dashboard opened from the floating chat button.
+- A cursor-following green gradient that respects reduced-motion settings.
+- A free, rule-based Q&A assistant that works offline with no key.
+- Optional free hosted models through OpenRouter, with streaming answers.
+- An optional local model through Ollama on your Mac.
 
 ## Run locally
 ```bash
@@ -18,30 +21,38 @@ cp .env.example .env
 streamlit run app.py
 ```
 
-## Local Gemma chatbot
+## Assistant dashboard
+
+Click the floating chat button in the bottom-right corner. The old small panel is now a full-screen, ChatGPT-style dashboard with a live reading badge, model picker, suggestion cards, a chat thread and a composer. **New chat** resets the thread; **✕** returns to the page. The green gradient behind the dashboard follows the pointer and is disabled when `prefers-reduced-motion` is set.
+
+The dashboard defaults to the **AirSense rules** model: curated, context-grounded answers that work with no key, no account and no network call. Answers use the current city, the live reading, the 48-hour forecast, the 30-day history, the city-vs-rural gap and the personal advisory.
+
+Free hosted models use OpenRouter's OpenAI-compatible API. Create a free key at <https://openrouter.ai/keys>, expand **Use a free hosted model**, and paste it in. The key is kept in Streamlit session state only — it is never written to disk. You can also set `OPENROUTER_API_KEY` in `.env` or Streamlit secrets so a key is available before the page loads. The model menu fetches the current zero-price catalogue from OpenRouter, with a small fallback list if the catalogue is unreachable. Answers stream token by token; if the provider rejects the key or rate-limits a model, the dashboard explains why and falls back to the offline rules.
+
+## Local model with Ollama
 Install Ollama from https://ollama.com/download, then run:
 ```bash
 ollama pull gemma3:1b
 ollama serve
 ```
-If Ollama is already running as a Mac app, you do not need to run `ollama serve` again. Select **Gemma AI (local Mac)** in the app. This mode only works when the app can reach Ollama on the same machine. It will not work on Streamlit Community Cloud because the cloud server cannot access your Mac's localhost.
+If Ollama is already running as a Mac app, you do not need to run `ollama serve` again. Select **Ollama · on this Mac** in the assistant's model menu. This mode only works when the app can reach Ollama on the same machine. It will not work on Streamlit Community Cloud because the cloud server cannot access your Mac's localhost.
 
 ## Public deployment
-Deploy the repository on Streamlit Community Cloud with `app.py` as the main file. The **Scientific Q&A (free)** assistant works without an AI API key. The local Gemma option is intended for local use only.
+Deploy the repository on Streamlit Community Cloud with `app.py` as the main file. The **AirSense rules** assistant works without an AI API key. To offer free hosted models, add `OPENROUTER_API_KEY` under App settings → Secrets; otherwise visitors can paste their own free key into the dashboard for the session. The local Ollama option is intended for local use only.
 
 ## Data and scientific limitations
 - Open-Meteo data are provider model-based estimates/forecasts, not necessarily measurements from a nearby physical monitoring station.
 - US AQI and European AQI are different scales and are not India's CPCB AQI.
 - The ML target is next-hour PM2.5 concentration, not official CPCB AQI.
 - The Random Forest is a baseline. Report the held-out MAE honestly; do not describe it as guaranteed forecasting accuracy.
-- The scientific assistant uses curated responses and keyword matching, not a generative model.
+- The scientific assistant defaults to curated responses and keyword matching. Optional hosted or local models generate their own answers from the same page context, so treat those answers as model output, not a verified source.
 
 
 ## Chemistry lab and hosted AI
 
 The Chemistry Lab uses a dimensionless educational ozone-response surface. Its controls are not measured concentrations and its index is not ozone concentration, AQI, or a validated chemical-kinetics result.
 
-The Research Assistant uses a hosted OpenAI-compatible chat-completions API. For local development, copy `.env.example` to `.env` and add an API key you are authorised to use. For Streamlit Community Cloud, add `OPENAI_API_KEY` under App settings → Secrets. Never commit API keys. API access, billing and age eligibility are governed by the provider; a parent/guardian may need to set up and manage access.
+The assistant dashboard defaults to the offline rule-based knowledge base. Optional free hosted models are called through OpenRouter's OpenAI-compatible chat-completions endpoint; paste a free key into the dashboard or add `OPENROUTER_API_KEY` to `.env` / Streamlit secrets. A legacy `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL` path remains in `src/chat.py` for other compatible endpoints but is not exposed in the dashboard. Never commit API keys. API access, billing and age eligibility are governed by the provider; a parent/guardian may need to set up and manage access.
 
 The PM2.5 Random Forest remains a baseline next-hour concentration estimate, not an official AQI forecast.
 
