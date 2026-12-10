@@ -115,6 +115,12 @@ PLACES = {
     "New York": ("United States", 40.7128, -74.0060, "America/New_York"),
     "São Paulo": ("Brazil", -23.5505, -46.6333, "America/Sao_Paulo"),
 }
+COUNTRY_CODES = {
+    "India": "IN",
+    "United Kingdom": "GB",
+    "United States": "US",
+    "Brazil": "BR",
+}
 
 POLLUTANTS = [
     ("pm2_5", "PM₂.₅", "Fine particles"),
@@ -133,6 +139,7 @@ def place(name: str) -> dict:
     return {
         "name": name,
         "country": country,
+        "country_code": COUNTRY_CODES.get(country, ""),
         "latitude": lat,
         "longitude": lon,
         "timezone": tz,
@@ -165,9 +172,21 @@ dark_mode = theme == "dark"
 # ---------------------------------------------------------------------------
 
 
-@st.cache_data(ttl=900, show_spinner="Loading live air…")
-def load_air(latitude: float, longitude: float):
-    return fetch_air_quality(latitude, longitude)
+@st.cache_data(ttl=3600, show_spinner="Loading live air…")
+def load_air(
+    latitude: float,
+    longitude: float,
+    country_code: str = "",
+    timezone_name: str = "",
+    include_history: bool = True,
+):
+    return fetch_air_quality(
+        latitude,
+        longitude,
+        country_code=country_code,
+        timezone_name=timezone_name,
+        include_history=include_history,
+    )
 
 
 @st.cache_data(ttl=86_400, show_spinner=False)
@@ -191,6 +210,7 @@ def run_search(term: str) -> None:
     st.session_state["place"] = {
         "name": best.get("name") or term.title(),
         "country": best.get("country") or "",
+        "country_code": best.get("country_code") or "",
         "latitude": float(best.get("latitude") or 0.0),
         "longitude": float(best.get("longitude") or 0.0),
         "timezone": best.get("timezone") or "local time",
@@ -208,7 +228,13 @@ timezone_name = current_place.get("timezone") or "local time"
 demo_mode = False
 data_error = ""
 try:
-    payload = load_air(latitude, longitude)
+    payload = load_air(
+        latitude,
+        longitude,
+        current_place.get("country_code", ""),
+        timezone_name,
+        True,
+    )
 except Exception as exc:  # offline or provider hiccup — keep the page usable
     payload = demo_payload(city, country)
     demo_mode = True
@@ -263,11 +289,13 @@ if aqi is None and readings.get("pm2_5") is not None:
 
 band = aqi_band(aqi)
 updated = format_time(current.get("time") or hourly["time"].max())
-source = "Open-Meteo · CAMS model"
+provider_source = payload.get("source") or "Open-Meteo · CAMS model"
+source = provider_source
 if demo_mode:
     source = "Sample data · provider unreachable"
 elif derived:
-    source = "Indicative US AQI · derived from PM₂.₅"
+    provider_short = "Google" if payload.get("provider") == "google" else "CAMS"
+    source = f"Indicative US AQI · derived from PM₂.₅ · {provider_short}"
 
 ratios = {row["key"]: row["ratio"] for row in who_comparisons(readings)}
 dominant = dominant_pollutant(readings)
@@ -349,6 +377,9 @@ chat_context = {
     "dominant_pollutant": dominant if isinstance(dominant, str) else (dominant or {}).get("label"),
     "updated": updated,
     "data_source": source,
+    "data_provider": payload.get("provider"),
+    "provider_detail": payload.get("source_detail"),
+    "local_aqi": payload.get("local_aqi"),
     "is_sample_data": demo_mode,
 }
 
@@ -514,6 +545,13 @@ st.html(
 
 if demo_mode:
     st.caption(f"Live data was unavailable ({data_error.split(':')[0]}), so this page is showing a realistic sample. Search another city or refresh to retry.")
+elif payload.get("provider_error"):
+    reason = str(payload.get("provider_error", "")).split(":")[0]
+    st.caption(
+        f"Google Air Quality was unavailable ({reason}), so this page is showing "
+        "Open-Meteo CAMS model estimates. Check GOOGLE_AQI_API_KEY, billing and "
+        "that the Air Quality API is enabled to use Google."
+    )
 
 # ---------------------------------------------------------------------------
 # Globe
@@ -925,13 +963,19 @@ try:
     if demo_mode:
         rural_payload = demo_payload(rural_site["name"], country)
     else:
-        rural_payload = load_air(rural_site["latitude"], rural_site["longitude"])
+        rural_payload = load_air(
+            rural_site["latitude"],
+            rural_site["longitude"],
+            current_place.get("country_code", ""),
+            timezone_name,
+            False,
+        )
 except Exception as exc:
     rural_error = f"{type(exc).__name__}"
 
 
 def payload_reading(source: dict, key: str):
-    """Read a current value from any Open-Meteo-shaped payload."""
+    """Read a current value from any provider-shaped payload."""
     if not source:
         return None
     current_row = source.get("current") or {}
@@ -1087,7 +1131,7 @@ else:
                 <span class="panel-badge">reading</span>
               </div>
               <ul class="compare-insights">{insight_rows}</ul>
-              <div class="panel-foot">The rural side is a model grid point outside the urban core, not a monitor. {'Sample data — the provider is unreachable, so this is a layout preview.' if demo_mode else 'Both sides are Open-Meteo CAMS estimates for the same hour.'}</div>
+              <div class="panel-foot">The rural side is a model grid point outside the urban core, not a monitor. {'Sample data — the provider is unreachable, so this is a layout preview.' if demo_mode else 'Both sides use the same provider and hour.'}</div>
             </div>
           </div>
         </div>
@@ -1132,10 +1176,10 @@ else:
 # ---------------------------------------------------------------------------
 
 st.html(
-    """
+    f"""
     <div class="site-footer">
       <div><b>AirSense</b> — live air, honestly read.<br>AQI values follow the US EPA scale; WHO 2021 guidelines are shown for comparison.</div>
-      <div>Data from <b>Open-Meteo</b> (CAMS model).<br>Educational tool — not medical advice.</div>
+      <div>Data from <b>{html_lib.escape(provider_source)}</b>.<br>Educational tool — not medical advice.</div>
     </div>
     """
 )
@@ -1467,7 +1511,7 @@ if st.session_state.chat_open:
             active_label = choices.get(st.session_state.get("chat_model"), "AirSense rules")
             st.markdown(
                 '<div class="chat-dash-foot">'
-                f'<span>Grounded in <b>Open-Meteo</b> CAMS · {safe_city}</span>'
+                f'<span>Grounded in <b>{html_lib.escape(provider_source)}</b> · {safe_city}</span>'
                 f'<span>{html_lib.escape(active_label)} · educational, not medical advice</span>'
                 '</div>',
                 unsafe_allow_html=True,

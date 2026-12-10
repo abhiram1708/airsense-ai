@@ -348,9 +348,10 @@ TOPICS = [
     },
     {
         "id": "data",
-        "keys": ["where does the data", "data from", "source", "open-meteo", "accurate", "sensor", "model"],
-        "answer": lambda c: "The readings come from Open-Meteo's air-quality API, which serves the CAMS global model, not a local sensor. It is good for regional patterns and trends, weaker at street scale — a kerbside or indoor reading can differ a lot. "
-        "Treat it as a well-informed estimate of the air around a point, and check a nearby monitor if you need regulatory-grade numbers.",
+        "keys": ["where does the data", "data from", "source", "open-meteo", "google", "accurate", "sensor", "model"],
+        "answer": lambda c: f"The readings come from {c.get('data_source') or 'the configured air-quality provider'}. "
+        "That is a provider model estimate for the selected point, not a local regulatory monitor, so a kerbside or indoor reading can differ. "
+        "Treat it as a well-informed estimate of the air around you, and check a nearby monitor if you need regulatory-grade numbers.",
     },
     {
         "id": "lab",

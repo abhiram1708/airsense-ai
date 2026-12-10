@@ -1562,7 +1562,7 @@
     ui.name.style.color = style.color;
     ui.liveDot.classList.toggle("busy", loading);
     if (loading) {
-      ui.meta.innerHTML = "Querying Open-Meteo for US AQI and pollutants…";
+      ui.meta.innerHTML = "Querying the Open-Meteo CAMS field for US AQI and pollutants…";
     } else {
       const time = place.updated || "Current";
       ui.meta.innerHTML = `${esc(place.source || "AQI layer")} · <b>${esc(time)}</b>`;
@@ -1639,7 +1639,7 @@
       place.pm25 = number(reading.pm2_5);
       place.pollutants = {};
       for (const spec of POLLUTANTS) place.pollutants[spec.key] = number(reading[spec.key]);
-      place.source = "Live Open-Meteo · CAMS estimate";
+      place.source = "Open-Meteo CAMS field estimate";
       place.updated = reading.time ? `Updated ${String(reading.time).replace("T", " · ")}` : "Current provider reading";
       place.estimate = false;
       place.live = true;
@@ -1668,7 +1668,7 @@
       place.pm25 = number(reading.pm2_5);
       place.pollutants = {};
       for (const spec of POLLUTANTS) place.pollutants[spec.key] = number(reading[spec.key]);
-      place.source = "Live Open-Meteo city sample";
+      place.source = "Open-Meteo CAMS field sample";
       place.updated = reading.time ? `Updated ${String(reading.time).replace("T", " · ")}` : "Current provider reading";
       place.estimate = false;
     });

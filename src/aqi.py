@@ -1,9 +1,10 @@
 """AQI classification, health guidance and derived analytics for AirSense.
 
 US AQI categories follow the US EPA scale, including the 2024 PM2.5
-breakpoint revision. Values supplied by Open-Meteo are provider-calculated.
-Anything derived in this module is an indicative conversion for exploration,
-never an official CPCB, EPA or station measurement.
+breakpoint revision. Values supplied by the air-quality provider are
+provider-calculated. Anything derived in this module is an indicative
+conversion for exploration, never an official CPCB, EPA or station
+measurement.
 """
 
 from __future__ import annotations
@@ -187,9 +188,10 @@ def us_aqi_from_pm25(value) -> int | None:
 
 
 # Indicative per-pollutant sub-indices. EPA breakpoints are defined in ppb
-# (O3, NO2, SO2) and ppm (CO); Open-Meteo reports µg/m³, so concentrations are
-# converted at 25 °C before the breakpoint lookup. These are for comparison
-# and colour coding only — the provider's overall AQI remains authoritative.
+# (O3, NO2, SO2) and ppm (CO); AirSense stores concentrations in µg/m³, so
+# they are converted at 25 °C before the breakpoint lookup. These are for
+# comparison and colour coding only — the provider's overall AQI remains
+# authoritative.
 POLLUTANT_BREAKPOINTS = {
     "pm10": [
         (0, 54, 0, 50), (55, 154, 51, 100), (155, 254, 101, 150),
@@ -438,7 +440,7 @@ def who_comparisons(values: dict) -> list[dict]:
         value = float(raw)
         unit = guideline["unit"]
         if key == "carbon_monoxide":
-            value = value / 1000.0  # Open-Meteo supplies CO in µg/m³
+            value = value / 1000.0  # AirSense stores CO in µg/m³
         ratio = value / guideline["guideline"] if guideline["guideline"] else None
         rows.append(
             {
