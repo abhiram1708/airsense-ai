@@ -55,13 +55,19 @@ try:
         us_aqi_from_pm25,
         who_comparisons,
     )
-    from src.air_quality import fetch_air_quality, search_locations
     from src.charts import aqi_chart, chart_legend, comparison_chart, day_outlook_html
     # Streamlit Community Cloud can keep an imported submodule in memory across
     # a hot reload. If the cached copy predates this file, re-read it from disk
     # before importing names that the new version defines.
     import importlib
     import sys
+
+    import src.air_quality as _air_quality_module
+
+    if not hasattr(_air_quality_module, "google_configured"):
+        sys.modules.pop("src.air_quality", None)
+        importlib.import_module("src.air_quality")
+    from src.air_quality import fetch_air_quality, search_locations
 
     import src.chat as _chat_module
 
