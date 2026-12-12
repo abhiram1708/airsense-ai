@@ -300,7 +300,10 @@ source = provider_source
 if demo_mode:
     source = "Sample data · provider unreachable"
 elif derived:
-    provider_short = "Google" if payload.get("provider") == "google" else "CAMS"
+    provider_short = {
+        "google": "Google",
+        "cpcb": "CPCB",
+    }.get(payload.get("provider"), "CAMS")
     source = f"Indicative US AQI · derived from PM₂.₅ · {provider_short}"
 
 ratios = {row["key"]: row["ratio"] for row in who_comparisons(readings)}
@@ -543,7 +546,7 @@ st.html(
           <div class="now-band"><b>{band.get('name', 'Unavailable')}</b></div>
           <div class="now-source">{source} · updated {updated}</div>
         </div>
-        <div class="pol-grid">{''.join(bars)}<div class="pol-note">Pollutant sub-indices are indicative conversions; the headline AQI is the provider value.</div></div>
+        <div class="pol-grid">{''.join(bars)}<div class="pol-note">Pollutant sub-indices are indicative conversions; the headline AQI is the provider value or a labelled derivation.</div></div>
       </div>
     </div>
     """,
@@ -553,10 +556,44 @@ if demo_mode:
     st.caption(f"Live data was unavailable ({data_error.split(':')[0]}), so this page is showing a realistic sample. Search another city or refresh to retry.")
 elif payload.get("provider_error"):
     reason = str(payload.get("provider_error", "")).split(":")[0]
+    extra = ""
+    if payload.get("cpcb_error"):
+        cpcb_reason = str(payload.get("cpcb_error", "")).split(":")[0]
+        extra = f" CPCB station data was also unavailable ({cpcb_reason})."
     st.caption(
         f"Google Air Quality was unavailable ({reason}), so this page is showing "
         "Open-Meteo CAMS model estimates. Check GOOGLE_AQI_API_KEY, billing and "
-        "that the Air Quality API is enabled to use Google."
+        f"that the Air Quality API is enabled to use Google.{extra}"
+    )
+elif payload.get("provider") == "cpcb":
+    station = payload.get("station") or "the nearest CPCB station"
+    distance = payload.get("station_distance_km")
+    count = payload.get("station_count") or 1
+    where = f" ({distance:.0f} km away)" if isinstance(distance, (int, float)) else ""
+    if count > 1:
+        lead = (
+            f"Headline: distance-weighted mean of {count} CPCB stations within "
+            f"25 km (nearest: {station}{where})."
+        )
+    else:
+        lead = f"Headline: {station}{where}."
+    official = payload.get("cpcb_aqi")
+    official_text = (
+        f" CPCB's own station AQI, distance-weighted across the same stations, is {official:.0f}."
+        if isinstance(official, (int, float))
+        else ""
+    )
+    st.caption(
+        f"{lead} AirSense converts CPCB's pollutant sub-indices back to "
+        f"concentrations and derives the US EPA AQI from PM₂.₅.{official_text} "
+        "The two scales differ, so the numbers are not directly comparable. "
+        "Hourly trend and forecast are Open-Meteo CAMS model estimates."
+    )
+elif payload.get("cpcb_error"):
+    reason = str(payload.get("cpcb_error", "")).split(":")[0]
+    st.caption(
+        f"CPCB station data was unavailable ({reason}), so the headline is "
+        "Open-Meteo CAMS model data."
     )
 
 # ---------------------------------------------------------------------------
@@ -1066,6 +1103,15 @@ else:
         gap_rows = '<div class="gap-empty">No paired pollutant values came back for this hour.</div>'
 
     insight_rows = "".join(f"<li>{text}</li>" for text in comparison["insights"])
+    if demo_mode:
+        compare_note = "Sample data — the provider is unreachable, so this is a layout preview."
+    elif payload.get("provider") == "cpcb":
+        compare_note = (
+            "City headline uses the CPCB station network; the rural point and "
+            "forecast use the CAMS model."
+        )
+    else:
+        compare_note = "Both sides use the same provider and hour."
     chart_block = ""
     if not future.empty and isinstance(rural_payload.get("hourly"), pd.DataFrame):
         rural_hourly = rural_payload["hourly"]
@@ -1137,7 +1183,7 @@ else:
                 <span class="panel-badge">reading</span>
               </div>
               <ul class="compare-insights">{insight_rows}</ul>
-              <div class="panel-foot">The rural side is a model grid point outside the urban core, not a monitor. {'Sample data — the provider is unreachable, so this is a layout preview.' if demo_mode else 'Both sides use the same provider and hour.'}</div>
+              <div class="panel-foot">The rural side is a model grid point outside the urban core, not a monitor. {compare_note}</div>
             </div>
           </div>
         </div>

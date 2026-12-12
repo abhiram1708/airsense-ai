@@ -1,19 +1,25 @@
 """Air-quality data access for AirSense.
 
-Primary provider: the Google Air Quality API. It supplies Google's
+India primary provider: the official CPCB CAAQMS station feed. It needs no key
+and publishes pollutant sub-indices from physical monitoring stations.
+AirSense inverts them with CPCB's breakpoints, blends nearby stations and
+derives a US EPA AQI from station PM2.5, which the interface labels as a
+derivation.
+
+Global provider: the Google Air Quality API (optional key). It supplies Google's
 hyperlocal model estimates, a US EPA index, pollutant concentrations and an
 hourly forecast/history. Google is not a physical monitoring station, so the
 interface labels it as a model estimate rather than a sensor reading.
 
 Fallback provider: Open-Meteo's CAMS-based air-quality API. It is used when no
-Google key is configured or when Google is unreachable, and the UI labels that
-fallback explicitly.
+CPCB station is nearby, no Google key is configured, or Google is unreachable,
+and the UI labels that fallback explicitly.
 """
 
 from __future__ import annotations
 
+import math
 import os
-import re
 
 import pandas as pd
 import requests
@@ -419,6 +425,328 @@ def _fetch_google(
     }
 
 
+# ---------------------------------------------------------------------------
+# CPCB station observations (India, keyless through the CPCB CAAQMS feed)
+# ---------------------------------------------------------------------------
+
+CPCB_RSS_URL = (
+    "https://airquality.cpcb.gov.in/caaqms/iit_rss_feed_with_coordinates"
+)
+CPCB_MAX_DISTANCE_KM = 25.0
+CPCB_HEADERS = {"User-Agent": "AirSense/1.2", "Accept": "application/json"}
+
+CPCB_POLLUTANT_MAP = {
+    "PM2.5": "pm2_5",
+    "PM10": "pm10",
+    "NO2": "nitrogen_dioxide",
+    "SO2": "sulphur_dioxide",
+    "OZONE": "ozone",
+    "O3": "ozone",
+    "CO": "carbon_monoxide",
+}
+
+# CPCB's National AQI sub-index breakpoints. The CAAQMS feed publishes the
+# sub-index in each pollutant's `avg` field, so AirSense inverts these bands
+# to recover the concentration before applying the US EPA scale. Bands are
+# (concentration_low, concentration_high, index_low, index_high).
+CPCB_BREAKPOINTS = {
+    "pm2_5": [
+        (0, 30, 0, 50),
+        (31, 60, 51, 100),
+        (61, 90, 101, 200),
+        (91, 120, 201, 300),
+        (121, 250, 301, 400),
+        (251, 500, 401, 500),
+    ],
+    "pm10": [
+        (0, 50, 0, 50),
+        (51, 100, 51, 100),
+        (101, 250, 101, 200),
+        (251, 350, 201, 300),
+        (351, 430, 301, 400),
+        (431, 600, 401, 500),
+    ],
+    "nitrogen_dioxide": [
+        (0, 40, 0, 50),
+        (41, 80, 51, 100),
+        (81, 180, 101, 200),
+        (181, 280, 201, 300),
+        (281, 400, 301, 400),
+        (401, 600, 401, 500),
+    ],
+    "sulphur_dioxide": [
+        (0, 40, 0, 50),
+        (41, 80, 51, 100),
+        (81, 380, 101, 200),
+        (381, 800, 201, 300),
+        (801, 1600, 301, 400),
+        (1601, 2000, 401, 500),
+    ],
+    # CPCB reports CO in mg/m³; the caller converts to µg/m³.
+    "carbon_monoxide": [
+        (0, 1.0, 0, 50),
+        (1.1, 2.0, 51, 100),
+        (2.1, 10.0, 101, 200),
+        (10.1, 17.0, 201, 300),
+        (17.1, 34.0, 301, 400),
+        (34.1, 50.0, 401, 500),
+    ],
+    "ozone": [
+        (0, 50, 0, 50),
+        (51, 100, 51, 100),
+        (101, 168, 101, 200),
+        (169, 208, 201, 300),
+        (209, 748, 301, 400),
+        (749, 1000, 401, 500),
+    ],
+}
+
+
+def _cpcb_concentration(column: str, sub_index) -> float | None:
+    """Invert a CPCB sub-index back to its breakpoint concentration.
+
+    CPCB publishes a 0-500 sub-index per pollutant, not the raw concentration.
+    This walks the official breakpoints in reverse. CO comes back in mg/m³.
+    """
+    index = _cpcb_number(sub_index)
+    bands = CPCB_BREAKPOINTS.get(column)
+    if index is None or not bands:
+        return None
+    index = max(0.0, min(500.0, index))
+    for low_c, high_c, low_i, high_i in bands:
+        if index <= high_i:
+            if high_i == low_i:
+                return low_c
+            return low_c + (index - low_i) * (high_c - low_c) / (high_i - low_i)
+    return bands[-1][1]
+
+
+def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance in kilometres."""
+    radius = 6371.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
+    )
+    return 2 * radius * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _cpcb_number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _cpcb_timestamp(value):
+    for fmt in ("%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M"):
+        stamp = pd.to_datetime(value, format=fmt, errors="coerce")
+        if not pd.isna(stamp):
+            return stamp
+    return pd.to_datetime(value, errors="coerce")
+
+
+def _cpcb_feed() -> list[dict]:
+    """Fetch the official CPCB CAAQMS station feed. No key or signup."""
+    response = requests.get(CPCB_RSS_URL, headers=CPCB_HEADERS, timeout=(4, 20))
+    if response.status_code >= 400:
+        raise RuntimeError(f"CPCB CAAQMS feed {response.status_code}: {response.reason}")
+    payload = response.json()
+    states = payload.get("country")
+    if not isinstance(states, list) or not states:
+        raise RuntimeError("CPCB CAAQMS feed returned no states.")
+    return states
+
+
+def _cpcb_snapshot(
+    states: list[dict],
+    latitude: float,
+    longitude: float,
+) -> dict | None:
+    """Build a distance-weighted station snapshot around a point.
+
+    A single station can sit on a kerbside hotspot, so nearby stations are
+    blended by inverse distance. The nearest station is still reported for
+    provenance in the interface.
+    """
+    nearby: list[dict] = []
+    for state in states:
+        if not isinstance(state, dict):
+            continue
+        for city in state.get("citiesInState") or []:
+            if not isinstance(city, dict):
+                continue
+            for station in city.get("stationsInCity") or []:
+                if not isinstance(station, dict):
+                    continue
+                try:
+                    station_lat = float(station.get("latitude"))
+                    station_lon = float(station.get("longitude"))
+                except (TypeError, ValueError):
+                    continue
+                distance = _distance_km(latitude, longitude, station_lat, station_lon)
+                if distance > CPCB_MAX_DISTANCE_KM:
+                    continue
+                values = {}
+                for pollutant in station.get("pollutants") or []:
+                    if not isinstance(pollutant, dict):
+                        continue
+                    column = CPCB_POLLUTANT_MAP.get(
+                        str(pollutant.get("indexId") or "").strip().upper()
+                    )
+                    if not column:
+                        continue
+                    value = _cpcb_concentration(column, pollutant.get("avg"))
+                    if value is None:
+                        continue
+                    # CPCB inversion returns CO in mg/m³; AirSense stores µg/m³.
+                    if column == "carbon_monoxide":
+                        value *= 1000.0
+                    values[column] = value
+                if "pm2_5" not in values:
+                    continue
+                nearby.append(
+                    {
+                        "station": str(station.get("stationName") or "").strip()
+                        or "CPCB station",
+                        "distance": distance,
+                        "values": values,
+                        "aqi": _cpcb_number(station.get("airQualityIndexValue")),
+                        "updated": station.get("lastUpdate") or "",
+                    }
+                )
+
+    if not nearby:
+        return None
+
+    nearby.sort(key=lambda item: item["distance"])
+    weights = [1.0 / (item["distance"] + 1.0) for item in nearby]
+    current = {}
+    for column in POLLUTANT_COLUMNS:
+        pairs = [
+            (item["values"][column], weight)
+            for item, weight in zip(nearby, weights)
+            if column in item["values"]
+        ]
+        if not pairs:
+            continue
+        current[column] = sum(value * weight for value, weight in pairs) / sum(
+            weight for _, weight in pairs
+        )
+
+    aqi_pairs = [
+        (item["aqi"], weight)
+        for item, weight in zip(nearby, weights)
+        if item.get("aqi") is not None
+    ]
+    cpcb_aqi = (
+        round(
+            sum(value * weight for value, weight in aqi_pairs)
+            / sum(weight for _, weight in aqi_pairs)
+        )
+        if aqi_pairs
+        else None
+    )
+
+    timestamps = [
+        _cpcb_timestamp(item["updated"])
+        for item in nearby
+        if item.get("updated")
+    ]
+    timestamps = [stamp for stamp in timestamps if not pd.isna(stamp)]
+    current["time"] = max(timestamps) if timestamps else pd.Timestamp.now()
+    current["interval"] = 3600
+
+    nearest = nearby[0]
+    return {
+        "values": current,
+        "station": nearest["station"],
+        "nearby": nearby,
+        "station_count": len(nearby),
+        "distance": nearest["distance"],
+        "cpcb_aqi": cpcb_aqi,
+        "nearest_aqi": nearest.get("aqi"),
+        "updated": nearest.get("updated"),
+        "time": current["time"],
+    }
+
+
+def _fetch_cpcb(
+    latitude: float,
+    longitude: float,
+    timezone_name: str = "",
+) -> dict:
+    """Use official CPCB stations as the headline for India.
+
+    CPCB publishes 0-500 sub-indices, not raw concentrations. AirSense inverts
+    the sub-indices with CPCB's official breakpoints, blends nearby stations,
+    then derives the US EPA headline from the blended PM2.5. CPCB's own
+    National AQI uses a 24-hour average and a different scale. The hourly
+    trend and forecast still come from Open-Meteo CAMS and are labelled.
+    """
+    snapshot = _cpcb_snapshot(_cpcb_feed(), latitude, longitude)
+    if not snapshot:
+        raise RuntimeError(
+            f"No CPCB station with PM2.5 within {CPCB_MAX_DISTANCE_KM:.0f} km."
+        )
+
+    from src.aqi import us_aqi_from_pm25
+
+    current = dict(snapshot["values"])
+    aqi = us_aqi_from_pm25(current.get("pm2_5"))
+    if aqi is not None:
+        current["us_aqi"] = aqi
+
+    fallback = _fetch_open_meteo(latitude, longitude)
+    hourly = fallback["hourly"]
+    if not hourly.empty and "time" in hourly.columns:
+        differences = (hourly["time"] - current["time"]).abs()
+        closest = differences.idxmin()
+        if differences.loc[closest] <= pd.Timedelta(hours=2):
+            for column in POLLUTANT_COLUMNS:
+                if column in current and not pd.isna(current[column]):
+                    hourly.loc[closest, column] = current[column]
+            if aqi is not None:
+                hourly.loc[closest, "us_aqi"] = aqi
+
+    distance = snapshot["distance"]
+    count = snapshot["station_count"]
+    cpcb_aqi = snapshot.get("cpcb_aqi")
+    return {
+        "current": current,
+        "hourly": hourly,
+        "timezone": fallback.get("timezone", timezone_name or "Asia/Kolkata"),
+        "timezone_abbreviation": fallback.get("timezone_abbreviation", ""),
+        "units": fallback.get("units", {key: "µg/m³" for key in POLLUTANT_COLUMNS}),
+        "latitude": latitude,
+        "longitude": longitude,
+        "is_demo": False,
+        "is_station": True,
+        "provider": "cpcb",
+        "source": "CPCB stations · US AQI derived",
+        "source_detail": (
+            f"Distance-weighted mean of {count} CPCB station(s) within "
+            f"{CPCB_MAX_DISTANCE_KM:.0f} km (nearest {distance:.1f} km away). "
+            "CPCB publishes sub-indices; AirSense inverts them to "
+            "concentrations with CPCB's official breakpoints and derives the "
+            "US EPA AQI from PM2.5. CPCB's own National AQI uses a 24-hour "
+            "average and a different scale. Hourly trend and forecast are "
+            "Open-Meteo CAMS model estimates."
+        ),
+        "aqi_scale": "US EPA AQI (derived from CPCB sub-indices)",
+        "station": snapshot["station"],
+        "station_distance_km": round(distance, 1),
+        "station_count": count,
+        "cpcb_aqi": cpcb_aqi,
+        "cpcb_aqi_nearest": snapshot.get("nearest_aqi"),
+        "station_updated": snapshot.get("updated"),
+    }
+
+
 def fetch_air_quality(
     latitude: float,
     longitude: float,
@@ -426,13 +754,20 @@ def fetch_air_quality(
     timezone_name: str = "",
     include_history: bool = True,
 ) -> dict:
-    """Fetch air quality, preferring Google and falling back to Open-Meteo.
+    """Fetch air quality, preferring official CPCB stations then Google.
 
-    Google requests use the location's country code to force the US EPA index
-    for a consistent headline. If the key is missing or Google fails, the
-    Open-Meteo/CAMS payload is returned with a clear fallback label and the
-    provider error attached for diagnostics.
+    For India, nearby CPCB stations are blended into the headline and need no
+    key. Google remains the keyed global provider; Open-Meteo/CAMS is the
+    labelled fallback when neither station data nor Google is available.
     """
+    country = str(country_code or "").strip().upper()
+    cpcb_error = ""
+    if country == "IN":
+        try:
+            return _fetch_cpcb(latitude, longitude, timezone_name=timezone_name)
+        except Exception as exc:
+            cpcb_error = _error_text(exc)
+
     if google_configured():
         try:
             return _fetch_google(
@@ -452,68 +787,11 @@ def fetch_air_quality(
             payload["provider"] = "open-meteo-fallback"
             payload["requested_provider"] = "Google Air Quality API"
             payload["provider_error"] = _error_text(exc)
+            if cpcb_error:
+                payload["cpcb_error"] = cpcb_error
             return payload
-    return _fetch_open_meteo(latitude, longitude)
 
-
-# Public mirror of CPCB/data.gov.in station pollutant observations.
-# This feed does NOT provide an official CPCB AQI value; never derive one here.
-CPCB_INDEX_URL = "https://snapdata.dev/api/v1/aqi/in/index.json"
-CPCB_CITY_URL = "https://snapdata.dev/api/v1/aqi/in/city/{}.json"
-
-
-def _city_slug(value):
-    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", str(value or "").strip().lower())).strip("-")
-
-
-def _records(payload):
-    if isinstance(payload, list):
-        return payload
-    if isinstance(payload, dict):
-        for key in ("records", "readings", "stations", "data", "results", "cities"):
-            if isinstance(payload.get(key), list):
-                return payload[key]
-    return []
-
-
-def fetch_cpcb_city_readings(city_name):
-    """Return CPCB-origin station pollutant observations through a public mirror."""
-    slug = _city_slug(city_name)
-    if not slug:
-        return {"records": [], "message": "Choose an Indian city first."}
-    headers = {"User-Agent": "AirSense/1.1", "Accept": "application/json"}
-    try:
-        index_response = requests.get(CPCB_INDEX_URL, headers=headers, timeout=20)
-        index_response.raise_for_status()
-        index = index_response.json()
-        selected_slug = slug
-        for city_item in _records(index):
-            if not isinstance(city_item, dict):
-                continue
-            name = city_item.get("city") or city_item.get("name") or city_item.get("label") or ""
-            candidate = city_item.get("slug") or city_item.get("id")
-            if candidate and (_city_slug(name) == slug or str(candidate).lower() == slug):
-                selected_slug = str(candidate)
-                break
-        response = requests.get(CPCB_CITY_URL.format(selected_slug), headers=headers, timeout=25)
-        response.raise_for_status()
-        payload = response.json()
-        rows = []
-        for row in _records(payload):
-            if not isinstance(row, dict):
-                continue
-            pollutant = row.get("pollutant") or row.get("pollutant_id") or row.get("parameter") or "—"
-            rows.append({
-                "Station": row.get("station") or row.get("station_name") or "—",
-                "Pollutant": pollutant,
-                "Average": row.get("avg", row.get("avg_value", row.get("average"))),
-                "Minimum": row.get("min", row.get("min_value", row.get("minimum"))),
-                "Maximum": row.get("max", row.get("max_value", row.get("maximum"))),
-                "Unit": row.get("unit") or ("mg/m³" if str(pollutant).upper() == "CO" else "µg/m³"),
-                "Updated": row.get("updated_at") or row.get("last_update") or "—",
-            })
-        return {"records": rows, "message": "CPCB/data.gov.in station observations via a third-party public mirror; not an official CPCB AQI feed."}
-    except requests.RequestException as exc:
-        return {"records": [], "message": f"Station observations could not be loaded from the public mirror: {exc}"}
-    except (ValueError, TypeError) as exc:
-        return {"records": [], "message": f"Station data response could not be interpreted: {exc}"}
+    payload = _fetch_open_meteo(latitude, longitude)
+    if cpcb_error:
+        payload["cpcb_error"] = cpcb_error
+    return payload

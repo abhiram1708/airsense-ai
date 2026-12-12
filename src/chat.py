@@ -349,9 +349,20 @@ TOPICS = [
     {
         "id": "data",
         "keys": ["where does the data", "data from", "source", "open-meteo", "google", "accurate", "sensor", "model"],
-        "answer": lambda c: f"The readings come from {c.get('data_source') or 'the configured air-quality provider'}. "
-        "That is a provider model estimate for the selected point, not a local regulatory monitor, so a kerbside or indoor reading can differ. "
-        "Treat it as a well-informed estimate of the air around you, and check a nearby monitor if you need regulatory-grade numbers.",
+        "answer": lambda c: (
+            f"The readings come from {c.get('data_source') or 'the configured air-quality provider'}, "
+            "covering pollutant sub-indices measured by CPCB monitoring stations near the selected place. "
+            "AirSense converts those sub-indices back to concentrations with CPCB's breakpoints, then derives the US AQI from station PM₂.₅. "
+            "It is not CPCB's National AQI, which uses a 24-hour average and a different scale. "
+            "The hourly trend and forecast are Open-Meteo CAMS model estimates. "
+            "A kerbside or indoor reading can still differ from the station."
+            if c.get("data_provider") == "cpcb"
+            else (
+                f"The readings come from {c.get('data_source') or 'the configured air-quality provider'}. "
+                "That is a provider model estimate for the selected point, not a local regulatory monitor, so a kerbside or indoor reading can differ. "
+                "Treat it as a well-informed estimate of the air around you, and check a nearby monitor if you need regulatory-grade numbers."
+            )
+        ),
     },
     {
         "id": "lab",
